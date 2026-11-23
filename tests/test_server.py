@@ -24,6 +24,7 @@ WRITE_TOOLS = {
     "edit_custom_food",
     "copy_custom_food", "copy_recipe", "delete_custom_food",
     "set_nutrient_target", "update_profile", "apply_macro_template", "set_weight_goal", "update_macro_settings",
+    "reorder_recipe_ingredients", "reorder_diary_entries",
 }
 
 
@@ -43,13 +44,13 @@ class TestReadOnlyMode:
     def test_default_registers_write_tools(self):
         names = _tool_names({"CRONOMETER_READ_ONLY": ""})
         assert WRITE_TOOLS <= names
-        assert len(names) == 48
+        assert len(names) == 51
 
     @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes"])
     def test_read_only_drops_every_write_tool(self, value):
         names = _tool_names({"CRONOMETER_READ_ONLY": value})
         assert not names & WRITE_TOOLS
-        assert len(names) == 48 - len(WRITE_TOOLS)
+        assert len(names) == 51 - len(WRITE_TOOLS)
         assert {"get_food_log", "search_foods", "get_macro_targets",
                 "sync_cronometer"} <= names
 
