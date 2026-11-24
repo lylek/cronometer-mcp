@@ -109,6 +109,12 @@ def test_type_inferred_without_food_type():
     assert rf.food_from_rest(recipe)["food_type"].name == "RECIPE"
 
 
+def test_tables_match_custom_foods():
+    from cronometer_mcp import custom_foods as cf
+    assert rf.CATEGORIES == cf.CATEGORIES
+    assert rf.LANGUAGES == cf.LANGUAGES
+
+
 def test_formulation_refused():
     with pytest.raises(ValueError, match="FORMULATION"):
         rf.food_from_rest(dict(PLAIN_JSON, foodType="FORMULATION"))
