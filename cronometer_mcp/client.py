@@ -2939,8 +2939,13 @@ class CronometerClient:
         notes: str = "",
         food_type: str = "RECIPE",
         cooked_weight_g: float | None = None,
+        advanced: dict | None = None,
     ) -> dict:
-        """Create a custom recipe or meal. See custom_foods.build_ingredient for specs."""
+        """Create a custom recipe or meal. See custom_foods.build_ingredient for specs.
+
+        ``advanced`` holds Advanced Info: barcodes, category, tags, translations
+        (see custom_foods.set_advanced_info).
+        """
         if not isinstance(food_type, str) or food_type.upper() not in cf.RECIPE_TYPES:
             raise ValueError("food_type must be RECIPE or MEAL")
         name = cf.check_name(name)
@@ -2950,6 +2955,7 @@ class CronometerClient:
         food = cf.new_recipe(name, int(self.user_id), food_type.upper(), servings, notes)
         if cooked_weight_g:
             cf.set_cooked_weight(food, cooked_weight_g)
+        cf.set_advanced_info(food, **(advanced or {}))
         food["ingredients"]["items"] = self._build_ingredients(ingredients, [])
         return self._summary_after_save(self._save_food(food, None))
 
@@ -2962,6 +2968,7 @@ class CronometerClient:
         ingredients: list[dict] | None = None,
         update_logged_entries: bool | None = None,
         cooked_weight_g: float | None = None,
+        advanced: dict | None = None,
     ) -> dict:
         """Change a custom recipe or meal. ``ingredients`` replaces the whole list.
 
@@ -2972,7 +2979,7 @@ class CronometerClient:
         cf.check_id(food_id, "recipe_id")
         _check_flag(update_logged_entries)
         _check_changes(name=name, notes=notes, servings=servings, ingredients=ingredients,
-                       cooked_weight_g=cooked_weight_g)
+                       cooked_weight_g=cooked_weight_g, **(advanced or {}))
         if name is not None:
             name = cf.check_name(name)
         if servings is not None:
@@ -2990,6 +2997,7 @@ class CronometerClient:
             cf.set_servings(food, servings)
         if cooked_weight_g is not None:
             cf.set_cooked_weight(food, cooked_weight_g or None)
+        cf.set_advanced_info(food, **(advanced or {}))
         if ingredients is not None:
             food["ingredients"]["items"] = self._build_ingredients(
                 ingredients, cf.items(food["ingredients"])
@@ -3028,6 +3036,7 @@ class CronometerClient:
         per_grams: float = 100.0,
         measures: list[dict] | None = None,
         update_logged_entries: bool | None = None,
+        advanced: dict | None = None,
     ) -> dict:
         """Change a custom (non-recipe) food.
 
@@ -3039,7 +3048,7 @@ class CronometerClient:
         cf.check_id(food_id, "food_source_id")
         _check_flag(update_logged_entries)
         _check_changes(name=name, notes=notes, nutrients=nutrients or None,
-                       measures=measures)
+                       measures=measures, **(advanced or {}))
         if name is not None:
             name = cf.check_name(name)
         cf.check_positive(per_grams, "per_grams")
@@ -3056,6 +3065,7 @@ class CronometerClient:
             cf.set_nutrients(food, nutrients, per_grams)
         if measures is not None:
             cf.set_food_measures(food, measures)
+        cf.set_advanced_info(food, **(advanced or {}))
         return self._summary_after_save(self._save_food(food, update_logged_entries))
 
     def copy_food(self, food_id: int, name: str | None = None,
