@@ -1424,6 +1424,7 @@ class CronometerClient:
         grams: float | None = None,
         quantity: float | None = None,
         measure: int | str | None = None,
+        at: tuple[int, int] | None = None,
     ) -> dict:
         """Log a food, recipe or meal to the diary, as the web app does.
 
@@ -1432,6 +1433,8 @@ class CronometerClient:
         use the food's "g"; a quantity counts "full recipe" for recipes and
         meals and the food's default serving size otherwise. Amounts are
         stored like recipe ingredients (custom_foods.build_ingredient).
+        ``at`` is an optional (hour, minute); see diary.new_position for
+        where the entry goes in its group.
 
         Returns the new entry's serving_id and a description of what was
         logged.
@@ -1446,13 +1449,13 @@ class CronometerClient:
         ing = cf.build_ingredient({k: v for k, v in spec.items() if v is not None}, food)
         m = next((x for x in cf.measures(food) if x["id"] == ing["measure_id"]), None)
 
-        # Append to the end of the group, as the web app does.
         current = diary.group_layout(self.get_day_info(day)).get(diary_group, [])
-        position = max(((e.get("order") or 0) & 0xFFFF for e in current), default=0) + 1
+        time_obj, offset = self._entry_time(day, at)
+        position = diary.new_position(current, time_obj)
         serving = {
             "$class": gwt_foods.SERVING, "day": diary.day_obj(day),
-            "unknown_1": True, "unknown_2": True, "tz_offset": None,
-            "order": (diary_group << 16) | position, "time": None,
+            "unknown_1": True, "unknown_2": True, "tz_offset": offset,
+            "order": (diary_group << 16) | position, "time": time_obj,
             "owner": int(self.user_id), "amount": ing["amount"],
             "food_id": int(food["id"]), "id": "A",
             "measure_id": ing["measure_id"], "translation_id": 0,
@@ -2305,8 +2308,9 @@ class CronometerClient:
         day: date,
         unit: str | None = None,
         diary_group: int = 0,
+        at: tuple[int, int] | None = None,
     ) -> str:
-        """Add a biometric entry at the end of a diary group.
+        """Add a biometric entry to a diary group.
 
         Args:
             metric_type: One of 'weight', 'blood_glucose', 'heart_rate', 'body_fat'.
@@ -2316,6 +2320,8 @@ class CronometerClient:
                 weight; "mg/dL" or "mmol/L" for blood glucose). Defaults to
                 lbs, mg/dL, bpm or %.
             diary_group: Diary group slot (0 = the first group).
+            at: Optional (hour, minute); see diary.new_position for where the
+                entry goes in its group.
 
         Returns:
             The biometric entry ID (string).
@@ -2334,12 +2340,14 @@ class CronometerClient:
             raise ValueError(f"{metric_type} takes units "
                              f"{[name for _, name, factor in units if factor]}, not {unit!r}")
         group = diary.group_layout(self.get_day_info(day)).get(diary_group, [])
+        time_obj, offset = self._entry_time(day, at)
         biometric = {
             "$class": gwt_foods.BIOMETRIC, "value": float(value), "day": diary.day_obj(day),
             "external_id": None, "id": "A", "metadata": None, "metric_id": metric_id,
-            "tz_offset": None, "order": (diary_group << 16) | (len(group) + 1),
+            "tz_offset": offset,
+            "order": (diary_group << 16) | diary.new_position(group, time_obj),
             "sample_stats": None, "unknown_9": None, "unknown_10": None, "source": None,
-            "time": None, "unit_id": unit_id, "owner": int(self.user_id),
+            "time": time_obj, "unit_id": unit_id, "owner": int(self.user_id),
         }
         self.authenticate()
         body = gwt_foods.encode_request(self.gwt_header, "addBiometric", [
@@ -2379,19 +2387,43 @@ class CronometerClient:
             return True
         raise RuntimeError(f"removeMeasurement failed: {raw[:300]}")
 
-    # --- diary notes -----------------------------------------------------------
+    # --- entry times -----------------------------------------------------------
 
     @staticmethod
-    def _note_time(day: date, at: tuple[int, int] | None) -> tuple[dict | None, int | None]:
-        """The Note's time and tz_offset (minutes from UTC, this computer's
-        zone on that day) for an "HH:MM" given as (hour, minute); the web
-        app leaves both unset for a note with no time."""
+    def _entry_time(day: date, at: tuple[int, int] | None) -> tuple[dict | None, int | None]:
+        """A diary entry's time and tz_offset (minutes from UTC, this
+        computer's zone on that day) for an "HH:MM" given as (hour, minute);
+        the web app leaves both unset for a new entry with no time."""
         if at is None:
             return None, None
         hour, minute = at
         local = datetime(day.year, day.month, day.day, hour, minute).astimezone()
         offset = int(local.utcoffset().total_seconds() // 60)
         return {"$class": gwt_foods.TIME, "hour": hour, "minute": minute, "second": 0}, offset
+
+    def set_entry_time(self, day: date, entry_id: str, at: tuple[int, int] | None) -> dict:
+        """Set or clear (``at`` None) the time on a logged food or biometric,
+        as the Diary's time editor does: it sends the whole entry back with
+        only the time changed. Its position doesn't change (entries that
+        share a position show in time order), nor does a tz_offset it already
+        has. Returns the entry as sent."""
+        entry = next((e for e in diary.entries(self.get_day_info(day))
+                      if e["id"] == entry_id), None)
+        if entry is None:
+            raise ValueError(f"no entry {entry_id!r} on {day.isoformat()}")
+        kind = gwt_foods.short_class(entry)
+        method = {"Serving": "editServing", "Biometric": "editBiometric"}.get(kind)
+        if method is None:
+            hint = "; use edit_note for notes" if kind == "Note" else ""
+            raise ValueError(f"{entry_id!r} is a {kind}; only foods and biometrics "
+                             f"can have their time set{hint}")
+        entry["time"], offset = self._entry_time(day, at)
+        if entry.get("tz_offset") is None:
+            entry["tz_offset"] = offset
+        self._food_rpc(method, [(entry["$class"], entry), ("I", _USER_ID)])
+        return entry
+
+    # --- diary notes -----------------------------------------------------------
 
     def get_notes(self, day: date) -> list[dict]:
         """A day's diary notes, as decoded Note objects."""
@@ -2415,7 +2447,7 @@ class CronometerClient:
             raise ValueError("a note needs some text")
         group = diary.group_layout(self.get_day_info(day)).get(diary_group, [])
         position = max(((e.get("order") or 0) & 0xFFFF for e in group), default=0) + 1
-        time_obj, offset = self._note_time(day, at)
+        time_obj, offset = self._entry_time(day, at)
         note = {
             "$class": gwt_foods.NOTE, "day": diary.day_obj(day), "id": "A",
             "unknown_2": None, "tz_offset": offset,
@@ -2442,7 +2474,7 @@ class CronometerClient:
                 raise ValueError("a note needs some text")
             note["text"] = text
         if at is not False:
-            note["time"], note["tz_offset"] = self._note_time(day, at)
+            note["time"], note["tz_offset"] = self._entry_time(day, at)
         self._food_rpc("editNote", [(gwt_foods.NOTE, note), ("I", _USER_ID)])
         return note
 
@@ -2471,7 +2503,7 @@ class CronometerClient:
         names = {g["wire_index"]: g["name"] for g in self.diary_groups}
         out = []
         for d in days:
-            for n in sorted(self.get_notes(d), key=lambda n: n.get("order") or 0):
+            for n in sorted(self.get_notes(d), key=diary.display_key):
                 t = n.get("time")
                 out.append({
                     "date": d.isoformat(), "note_id": n["id"],
@@ -3277,7 +3309,7 @@ class CronometerClient:
         user_id = int(self.user_id)
         out = []
         for d in days:
-            ordered = sorted(infos[d], key=lambda e: e.get("order") or 0)
+            ordered = sorted(infos[d], key=diary.display_key)
             out.append({
                 "date": d.isoformat(),
                 "entries": [diary.summarize_entry(e, foods, metrics, groups, user_id, nutrient_ids)

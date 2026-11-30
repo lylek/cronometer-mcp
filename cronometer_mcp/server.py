@@ -663,9 +663,10 @@ def add_food_entry(
     diary_group: str | int | None = None,
     measure_id: int | None = None,
     food_id: int | None = None,
+    time: str | None = None,
 ) -> str:
     """Log a food, recipe or meal to the Cronometer diary, at the end of
-    its diary group.
+    its diary group (or in time order, if given a time).
 
     Give EITHER weight_grams OR quantity (with an optional measure):
       - weight_grams=150: 150 g of it (recipes and meals too).
@@ -690,8 +691,12 @@ def add_food_entry(
         measure_id: Same as measure (kept for older callers); 0 = none.
         food_id: Ignored; search_foods' food_id is not needed (kept so older
             calls still work).
+        time: Optional time of day, HH:MM (24-hour). The entry goes before
+            the first entry in its group with a later time. diary_group still
+            defaults by the current time, not by this one.
     """
     try:
+        at = _parse_time(time) if time else None
         client = _get_client()
         group_int, group_err = _resolve_diary_group(client, diary_group)
         if group_err is not None:
@@ -711,7 +716,9 @@ def add_food_entry(
             grams=weight_grams,
             quantity=quantity,
             measure=measure,
+            at=at,
         )
+        result["time"] = time
         return json.dumps({
             "status": "success",
             "entry": result,
@@ -772,6 +779,34 @@ def get_diary_order(target_date: str | None = None) -> str:
         groups = _get_client().get_diary_order(day)
         return json.dumps({"status": "success", "date": str(day), "groups": groups},
                           indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _error(e)
+
+
+@_write_tool
+def set_entry_time(entry_date: str, entry_id: str, time: str | None = None,
+                   clear_time: bool = False) -> str:
+    """Set, change or clear the time on a food or biometric already in the
+    diary. This doesn't re-sort the group; use reorder_diary_entries to move
+    the entry. For notes, use edit_note.
+
+    Args:
+        entry_date: The entry's date, YYYY-MM-DD.
+        entry_id: From get_diary or get_diary_order (same as serving_id or
+            biometric_id).
+        time: New time, HH:MM (24-hour).
+        clear_time: True to remove the entry's time.
+    """
+    try:
+        if bool(time) == clear_time:
+            raise ValueError("give time or clear_time (not both)")
+        at = None if clear_time else _parse_time(time)
+        entry = _get_client().set_entry_time(date.fromisoformat(entry_date), entry_id, at)
+        t = entry.get("time")
+        return json.dumps({
+            "status": "success", "date": entry_date, "entry_id": entry_id,
+            "time": f"{t['hour']:02d}:{t['minute']:02d}" if t else None,
+        }, indent=2, ensure_ascii=False)
     except Exception as e:
         return _error(e)
 
@@ -1219,8 +1254,10 @@ def add_biometric(
     entry_date: str,
     unit: str | None = None,
     diary_group: str | int | None = None,
+    time: str | None = None,
 ) -> str:
-    """Add a biometric entry to Cronometer, at the end of a diary group.
+    """Add a biometric entry to Cronometer, at the end of a diary group (or
+    in time order, if given a time).
 
     Args:
         metric_type: One of 'weight', 'blood_glucose', 'heart_rate', 'body_fat'.
@@ -1230,8 +1267,10 @@ def add_biometric(
             (default) or "mmol/L". Heart rate: "bpm". Body fat: "%".
         diary_group: Diary group name or wire_index (see list_diary_groups);
             defaults to the first group (Uncategorized on most accounts).
+        time: Optional time of day, HH:MM (24-hour).
     """
     try:
+        at = _parse_time(time) if time else None
         client = _get_client()
         day = date.fromisoformat(entry_date)
         group = 0
@@ -1241,6 +1280,7 @@ def add_biometric(
                 raise ValueError(err)
         biometric_id = client.add_biometric(
             metric_type=metric_type, value=value, day=day, unit=unit, diary_group=group,
+            at=at,
         )
         return json.dumps({
             "status": "success",
@@ -1248,6 +1288,7 @@ def add_biometric(
             "value": value,
             "unit": unit or _BIOMETRIC_TYPES[metric_type][1],
             "date": entry_date,
+            "time": time,
             "biometric_id": biometric_id,
             "note": "Use biometric_id with remove_biometric to delete this entry.",
         }, indent=2)
@@ -1276,7 +1317,7 @@ def remove_biometric(biometric_id: str) -> str:
         return json.dumps({"status": "error", "message": f"{type(e).__name__}: {e}"})
 
 
-def _parse_note_time(time: str) -> tuple[int, int]:
+def _parse_time(time: str) -> tuple[int, int]:
     """ "HH:MM" (24-hour) -> (hour, minute)."""
     try:
         hour, minute = (int(x) for x in time.strip().split(":"))
@@ -1322,7 +1363,7 @@ def add_note(entry_date: str, text: str, diary_group: str | int | None = None,
     try:
         client = _get_client()
         day = date.fromisoformat(entry_date)
-        at = _parse_note_time(time) if time else None
+        at = _parse_time(time) if time else None
         group, err = _resolve_diary_group(client, diary_group)
         if err:
             raise ValueError(err)
@@ -1355,7 +1396,7 @@ def edit_note(entry_date: str, note_id: str, text: str | None = None,
             raise ValueError("give time or clear_time, not both")
         if text is None and not time and not clear_time:
             raise ValueError("nothing to change: give text, time or clear_time")
-        at = None if clear_time else (_parse_note_time(time) if time else False)
+        at = None if clear_time else (_parse_time(time) if time else False)
         note = _get_client().edit_note(date.fromisoformat(entry_date), note_id,
                                        text=text, at=at)
         t = note.get("time")
