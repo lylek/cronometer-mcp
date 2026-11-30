@@ -177,8 +177,9 @@ hours once exceeded) and has no entry ids.
 | `search_foods` | Search the Cronometer food database |
 | `list_diary_groups` | List this account's diary groups and the values `diary_group` accepts |
 | `get_food_details` | Get a food's serving sizes: measure IDs and gram weights. Takes one ID or a list of up to 100 |
-| `add_food_entry` | Log a food, recipe or meal by grams, or by quantity of a serving size ("6.5 oz", "1 full recipe", "0.5 capsule"), stored as the website does |
+| `add_food_entry` | Log a food, recipe or meal by grams, or by quantity of a serving size ("6.5 oz", "1 full recipe", "0.5 capsule"), stored as the website does. Optionally with a time of day |
 | `remove_food_entry` | Remove a food entry from the diary |
+| `set_entry_time` | Set, change or clear the time on a logged food or biometric |
 | `explode_diary_entry` | Replace a logged meal or recipe with one diary entry per item, like the Diary's "Explode" |
 | `get_diary_order` | A day's entries (foods, exercises, biometrics, notes) group by group, in display order, with entry ids |
 | `reorder_diary_entries` | Rearrange a diary group's entries, or move entries into it from another group |
@@ -269,7 +270,7 @@ recomputed, as the website does.
 | Tool | Description |
 |------|-------------|
 | `get_recent_biometrics` | Get recently logged biometric entries |
-| `add_biometric` | Log weight (lbs, kg or st), blood glucose (mg/dL or mmol/L), heart rate (bpm), or body fat (%), optionally into a chosen diary group |
+| `add_biometric` | Log weight (lbs, kg or st), blood glucose (mg/dL or mmol/L), heart rate (bpm), or body fat (%), optionally into a chosen diary group and with a time of day |
 | `remove_biometric` | Remove a biometric entry |
 
 ### Sync

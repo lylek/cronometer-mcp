@@ -87,12 +87,33 @@ def _position(entry: dict) -> int:
     return (entry.get("order") or 0) & 0xFFFF
 
 
+def display_key(entry: dict) -> tuple:
+    """Sort key for the web app's display order: ``order``, then entries
+    with no time, then by time."""
+    return entry.get("order") or 0, fmt_time(entry.get("time")) or ""
+
+
 def group_layout(day_info: dict) -> dict[int, list[dict]]:
     """A day's entries by diary group slot, in display order."""
     out: dict[int, list[dict]] = {}
-    for e in sorted(entries(day_info), key=lambda e: e.get("order") or 0):
+    for e in sorted(entries(day_info), key=display_key):
         out.setdefault(diary_group(e), []).append(e)
     return out
+
+
+def new_position(group: list[dict], time: dict | None) -> int:
+    """Position for an entry added to a group (its entries in display order).
+
+    With no time it goes at the end. With a time it goes before the first
+    entry with a later time, as in the web app: it shares the position of the
+    entry ahead of it, and display order breaks the tie by time.
+    """
+    at = fmt_time(time)
+    if at:
+        for i, e in enumerate(group):
+            if (fmt_time(e.get("time")) or "") > at:
+                return _position(group[i - 1]) if i else max(_position(e) - 1, 0)
+    return max((_position(e) for e in group), default=0) + 1
 
 
 def entry_label(e: dict, foods: dict[int, dict], metrics: dict[int, dict]) -> str:

@@ -15,7 +15,7 @@ from cronometer_mcp import server
 # Every tool that changes data in the Cronometer account.
 WRITE_TOOLS = {
     "explode_diary_entry",
-    "add_food_entry", "remove_food_entry",
+    "add_food_entry", "remove_food_entry", "set_entry_time",
     "set_macro_targets", "set_weekly_macro_schedule", "create_macro_template",
     "delete_fast", "cancel_active_fast",
     "add_biometric", "remove_biometric",
@@ -45,13 +45,13 @@ class TestReadOnlyMode:
     def test_default_registers_write_tools(self):
         names = _tool_names({"CRONOMETER_READ_ONLY": ""})
         assert WRITE_TOOLS <= names
-        assert len(names) == 55
+        assert len(names) == 56
 
     @pytest.mark.parametrize("value", ["1", "true", "TRUE", "yes"])
     def test_read_only_drops_every_write_tool(self, value):
         names = _tool_names({"CRONOMETER_READ_ONLY": value})
         assert not names & WRITE_TOOLS
-        assert len(names) == 55 - len(WRITE_TOOLS)
+        assert len(names) == 56 - len(WRITE_TOOLS)
         assert {"get_food_log", "search_foods", "get_macro_targets",
                 "sync_cronometer"} <= names
 
@@ -203,10 +203,10 @@ class TestNoteTools:
     @pytest.mark.parametrize("bad", ["25:00", "7", "7:60", "noon"])
     def test_bad_time_is_rejected(self, bad):
         with pytest.raises(ValueError, match="HH:MM"):
-            server._parse_note_time(bad)
+            server._parse_time(bad)
 
     def test_time_parses(self):
-        assert server._parse_note_time(" 7:05 ") == (7, 5)
+        assert server._parse_time(" 7:05 ") == (7, 5)
 
     @pytest.mark.parametrize("kw,msg", [
         ({}, "nothing to change"),
