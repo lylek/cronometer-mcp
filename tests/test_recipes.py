@@ -616,22 +616,6 @@ class TestEditRecipe:
         assert not any("|editFood|" in b or "|addFood|" in b or "|retireFood|" in b
                        for b in posts)
 
-    def test_tool(self):
-        from cronometer_mcp import server
-        calls = []
-
-        class Fake:
-            def edit_recipe(self, rid, **kw):
-                calls.append((rid, kw))
-                return {"recipe_id": rid}
-
-        with patch.object(server, "_get_client", return_value=Fake()):
-            out = json.loads(server.edit_recipe(RID, servings=4))
-        assert out == {"status": "success", "recipe": {"recipe_id": RID}}
-        assert calls == [(RID, {"name": None, "servings": 4, "ingredients": None,
-                                "update_logged_entries": False})]
-
-
 class TestEditLoggedRecipe:
     """update_logged_entries, as the web app's "Update old entries?" prompt.
 

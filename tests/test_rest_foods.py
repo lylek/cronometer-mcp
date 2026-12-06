@@ -152,3 +152,16 @@ def test_client_missing_food_is_value_error():
     rest = MagicMock(side_effect=err)
     with pytest.raises(ValueError, match="No food with id 7"):
         _client(rest)._get_food_raw(7)
+
+
+def test_client_batches_25_ids_per_call():
+    def rest(method, url, headers, params):
+        ids = [int(i) for i in params["ids"].split(",")]
+        resp = MagicMock()
+        resp.json.return_value = {"foods": [dict(PLAIN_JSON, id=i) for i in ids]}
+        return resp
+    spy = MagicMock(side_effect=rest)
+    got = _client(spy).get_foods_raw(list(range(1, 31)) + [3])
+    assert sorted(got) == list(range(1, 31))
+    assert [len(c.kwargs["params"]["ids"].split(",")) for c in spy.call_args_list] == [25, 5]
+    assert spy.call_args.args == ("GET", "https://cronometer.com/api/v3/food/batch")

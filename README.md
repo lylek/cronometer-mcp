@@ -14,6 +14,7 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) server that 
 - **Diary management** — add/remove food entries, copy entire days, mark days complete
 - **Recipes** — create, edit, and delete custom recipes, then log them by weight
 - **Recurring foods** — create, list, and delete repeat items that auto-log on selected days
+- **Custom foods, recipes and meals** — list, inspect (with nested recipes), create, edit, copy and delete
 - **Macro targets** — read/write daily targets, create templates, set weekly schedules
 - **Fasting** — view history and stats, cancel or delete fasts
 - **Biometrics** — log and remove weight, blood glucose, heart rate, body fat
@@ -91,7 +92,7 @@ If you installed from source with `pip install -e .`, you can also use the full 
 ### Read-only mode
 
 Set `CRONOMETER_READ_ONLY=1` (also accepts `true` or `yes`) in the server's `env` to expose only the
-read tools. The 16 tools that change your Cronometer account are not registered at all, so the
+read tools. The 19 tools that change your Cronometer account are not registered at all, so the
 client never sees them: adding or removing food entries, creating, editing or deleting recipes,
 macro targets, schedules and templates, fasts, biometrics, copy day, mark day complete, and repeat
 items. `sync_cronometer` stays available; it only writes files on your machine.
@@ -173,6 +174,24 @@ the credentials themselves keep full access.
 | `copy_day` | Copy all diary entries from one date to another |
 | `set_day_complete` | Mark a diary day as complete or incomplete |
 
+### Custom Foods, Recipes & Meals
+
+| Tool | Description |
+|------|-------------|
+| `list_custom_foods` | List your custom foods, recipes and meals (filter by type or name) |
+| `get_food_info` | Show nutrients, serving sizes and ingredients, expanding nested recipes |
+| `create_recipe` | Create a recipe or meal from ingredients; Cronometer computes nutrients |
+| `edit_recipe` | Rename, change servings/notes, or replace a recipe's or meal's ingredients |
+| `edit_custom_food` | Change a custom food's name, notes, nutrients or serving sizes |
+| `copy_custom_food` | Copy a food, recipe or meal to a new item with a new id |
+| `delete_custom_food` | Delete a custom food, recipe or meal |
+
+Editing an item that is already in your diary (or inside another recipe or
+meal) returns `"status": "needs_decision"` and changes nothing. Call again with
+`update_logged_entries=true` to change it in place, past entries included, or
+`false` to save the edit as a new copy, matching Cronometer's "Update old
+entries?" prompt.
+
 ### Recurring Foods (Repeat Items)
 
 | Tool | Description |
@@ -185,8 +204,6 @@ the credentials themselves keep full access.
 
 | Tool | Description |
 |------|-------------|
-| `create_recipe` | Create a custom recipe from ingredients (food id + grams) and a serving count; nutrition is computed from the ingredients |
-| `edit_recipe` | Change a recipe's name, serving count and/or ingredient list; nutrition is recomputed. Like Cronometer's "Update old entries?" prompt, `update_logged_entries` (default false) keeps past diary entries as they were by saving a logged recipe's edit as a new recipe and retiring the old one (refuses recipes with notes, barcodes, tags or advanced serving sizes) |
 | `get_recipe_food_id` | The `food_id` to log a recipe by weight with `add_food_entry` (search's `food_id` for a recipe counts whole recipes) |
 | `delete_recipe` | Delete one of your custom recipes (refuses custom foods, meals and other accounts' recipes) |
 
