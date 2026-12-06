@@ -27,8 +27,11 @@ Instructions for coding agents working in this repo.
 
 - `python -m pytest` stays offline: tests marked `drift` or `live` are deselected by default.
 - `pytest -m drift` fetches Cronometer's live GWT serialization policy (no login) and fails if
-  any RPC template sends a type signature the policy no longer lists. `.github/workflows/drift.yml`
-  runs it daily and opens or comments on an issue labelled `drift`.
+  any RPC template sends a type signature the policy no longer lists. It also fetches the web app's
+  compiled JavaScript (cache.js and its deferred fragments) and fails if any template's method name
+  is gone from it, since a removed method leaves the policy unchanged. `.github/workflows/drift.yml`
+  runs it daily and opens or comments on an issue labelled `drift`. A template nothing calls any
+  more goes in `DEAD_TEMPLATES` in `tests/test_drift.py`.
 - `pytest -m live` logs in with `CRONOMETER_USERNAME` / `CRONOMETER_PASSWORD` and writes to the
   real account. Don't run it casually. Writes go only to 2000-01-01 and are refused if that day
   already has servings or biometrics (notes and exercises aren't checked).

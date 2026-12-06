@@ -1,8 +1,11 @@
-"""Drift check: do the RPC templates still match Cronometer's live policy?
+"""Drift check: do the RPC templates still match Cronometer's live web app?
 
 A GWT type signature is a checksum of the class's serialized fields, so a
 field change on Cronometer's side (issue #13) shows up here as a missing
-signature before any user hits it. Run with ``pytest -m drift``.
+signature before any user hits it. The policy lists classes, not methods, so
+a removed RPC method (getFood, December 2026) passes that check; the method
+check looks for each method name in the web app's compiled JavaScript instead.
+Run with ``pytest -m drift``.
 """
 
 import re
@@ -50,10 +53,37 @@ def missing_signatures(
     }
 
 
-def fetch_live_policy() -> str:
-    """Fetch the policy the same way the client discovers its hashes."""
+def template_methods() -> dict[str, str]:
+    """Template name -> the RPC method each live GWT_* template calls.
+
+    The method is the fourth string of the request's string table, after the
+    module base, the policy header and the service interface."""
+    found = {}
+    for name, value in vars(client).items():
+        if (name.startswith("GWT_") and isinstance(value, str)
+                and name not in DEAD_TEMPLATES and value.startswith("7|0|")):
+            found[name] = value.split("|")[6]
+    return found
+
+
+def missing_methods(templates: dict[str, str], js: str) -> dict[str, str]:
+    """Template name -> method whose name the web app's JavaScript no longer
+    contains. The GWT proxy names each method in a string literal."""
+    assert templates and js, "empty scan: the check would pass without checking"
+    return {
+        name: method for name, method in templates.items()
+        if f"'{method}'" not in js and f'"{method}"' not in js
+    }
+
+
+def _session() -> requests.Session:
     s = requests.Session()
     s.headers.update({"User-Agent": "cronometer-mcp/0.1"})
+    return s
+
+
+def _fetch_cache_js(s: requests.Session) -> tuple[str, str]:
+    """(permutation hash, its cache.js), found the way the client finds them."""
     nocache = s.get(client.GWT_NOCACHE_JS_URL, timeout=30)
     nocache.raise_for_status()
     perm = re.search(r"='([A-F0-9]{32})'", nocache.text)
@@ -63,7 +93,31 @@ def fetch_live_policy() -> str:
         client.GWT_CACHE_JS_URL.replace("{permutation}", perm.group(1)), timeout=60
     )
     cache.raise_for_status()
-    header = re.search(r"'app','([A-F0-9]{32})'", cache.text)
+    return perm.group(1), cache.text
+
+
+def fetch_live_js() -> str:
+    """The web app's compiled JavaScript: cache.js plus every deferred
+    fragment (deferredjs/<permutation>/1.cache.js, 2, ... until a 404).
+    Most RPC proxies live in the fragments."""
+    s = _session()
+    perm, js = _fetch_cache_js(s)
+    parts = [js]
+    for i in range(1, 200):
+        frag = s.get(f"{client.DEFAULT_GWT_MODULE_BASE}deferredjs/{perm}/{i}.cache.js",
+                     timeout=60)
+        if frag.status_code == 404:
+            break
+        frag.raise_for_status()
+        parts.append(frag.text)
+    return "\n".join(parts)
+
+
+def fetch_live_policy() -> str:
+    """Fetch the policy the same way the client discovers its hashes."""
+    s = _session()
+    _, cache_js = _fetch_cache_js(s)
+    header = re.search(r"'app','([A-F0-9]{32})'", cache_js)
     assert header, "GWT header not found in cache.js: discovery is broken"
 
     policy = s.get(f"{client.DEFAULT_GWT_MODULE_BASE}{header.group(1)}.gwt.rpc",
@@ -104,6 +158,44 @@ def test_templates_found():
     names = template_signatures()
     assert "GWT_UPDATE_DIARY" in names
     assert "GWT_FIND_FOODS" not in names
+
+
+def test_missing_methods_names_removed_method():
+    """Offline: a method the JavaScript no longer names is reported."""
+    js = "Qug(a.b,'editFood',new hpg(a,b,c,d,e));CJq='removeServing',"
+    templates = {"GWT_EDIT_FOOD": "editFood", "GWT_REMOVE_SERVING": "removeServing",
+                 "GWT_GET_FOOD": "getFood"}
+    # getFoodFromJSON and getFoodUsage are still there; getFood alone is not.
+    js += "HIq='getFoodFromJSON',IIq='getFoodUsage'"
+    assert missing_methods(templates, js) == {"GWT_GET_FOOD": "getFood"}
+
+
+def test_empty_method_scan_cannot_pass():
+    """Offline: no templates or no JavaScript is an error, not a clean result."""
+    with pytest.raises(AssertionError):
+        missing_methods({}, "'x'")
+    with pytest.raises(AssertionError):
+        missing_methods({"GWT_X": "x"}, "")
+
+
+def test_template_methods_found():
+    """Offline: the scan reads each template's method name."""
+    methods = template_methods()
+    assert methods["GWT_UPDATE_DIARY"] == "updateDiary"
+    assert methods["GWT_AUTHENTICATE"] == "authenticate"
+    assert "GWT_FIND_FOODS" not in methods
+
+
+@pytest.mark.drift
+def test_template_methods_still_exist():
+    missing = missing_methods(template_methods(), fetch_live_js())
+    assert len(missing) < len(template_methods()), (
+        "no RPC method name found in the web app's JavaScript: the scan is broken"
+    )
+    assert not missing, (
+        "Cronometer's web app no longer calls these RPC methods; they were "
+        f"probably removed and the tools using them need another route: {missing}"
+    )
 
 
 @pytest.mark.drift
