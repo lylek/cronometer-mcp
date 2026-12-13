@@ -237,7 +237,7 @@ Key parameter patterns:
   indices are rejected rather than silently defaulting — Cronometer itself
   accepts a bad index without complaint and the entry becomes unreachable.
 - `days_of_week` — `"all"`, `"weekdays"`, `"weekends"`, or comma-separated day numbers (`0`=Sun through `6`=Sat)
-- `add_food_entry` — give `weight_grams`, or `quantity` with an optional `measure` (serving size name or measure_id). A quantity without a measure means "full recipe" for recipes and meals and the default serving for foods
+- `add_food_entry` — give `weight_grams`, or `quantity` with an optional `measure_id` (from `get_food_details`; serving sizes are chosen by id, not by name). A quantity without a measure_id means "full recipe" for recipes and meals and the default serving for foods
 - `target_date` — pass `"all"` on `get_macro_targets` to get the full weekly schedule
 
 ### Sync Output

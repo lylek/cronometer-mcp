@@ -946,7 +946,7 @@ class TestAddServing:
 
     def test_ounces_store_grams(self):
         c = self._client(self._orange())
-        r = c.add_serving(451726, date(2000, 1, 1), 2, quantity=6.5, measure="oz")
+        r = c.add_serving(451726, date(2000, 1, 1), 2, quantity=6.5, measure_id=1080756)
         # 6.5 oz is stored as 184.27 g with the oz measure, as the website does.
         assert "|184.27190015|451726|A|1080756|0|" in self._body(c)
         assert r["serving_id"] == "FHP9aa" and r["measure"] == "oz"
@@ -992,8 +992,8 @@ class TestAddServing:
 
     def test_unknown_measure(self):
         c = self._client(self._orange())
-        with pytest.raises(ValueError, match="no measure"):
-            c.add_serving(451726, date(2000, 1, 1), 2, quantity=1, measure="cup")
+        with pytest.raises(ValueError, match="no measure_id 999"):
+            c.add_serving(451726, date(2000, 1, 1), 2, quantity=1, measure_id=999)
 
     def test_label_units_have_no_grams(self):
         c = self._client(_food(3, "FOOD", [_measure(9, "capsule", 1.0, 100.0, 2)], default=9))

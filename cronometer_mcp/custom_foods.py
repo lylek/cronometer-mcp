@@ -161,37 +161,72 @@ def ingredient_contribution(ing: dict, child: dict | None) -> tuple[float | None
     return grams, contrib, measure_label(m), qty
 
 
+SPEC_KEYS = ("food_source_id", "ingredient_id", "grams", "quantity", "measure_id")
+# Shown by get_food_info for each ingredient; accepted back but never used.
+DISPLAY_KEYS = ("name", "type", "measure", "energy_kcal", "recipe")
+
+
 def build_ingredient(spec: dict, child: dict, existing: dict | None = None) -> dict:
     """Turn a caller's ingredient spec into an Ingredient for ``child``.
 
-    spec keys: ``food_source_id``; then either ``grams``, or ``quantity`` with an
-    optional ``measure`` (name or measure_id). Without a measure, plain foods
-    use grams and recipes use "full recipe".
+    spec keys: ``food_source_id``; then ``grams``, or ``quantity`` with an
+    optional ``measure_id`` (a serving size, as get_food_details or
+    get_food_info lists them). Without a measure_id, plain foods use grams
+    and recipes use "full recipe". Cronometer itself stores only the id.
+
+    An ingredient row as get_food_info shows it can be passed back as is:
+    its display-only keys are ignored, except that ``measure`` (the
+    serving size's name) must match ``measure_id``; and ``quantity`` and
+    ``grams`` must agree (then quantity is used). Any other key is
+    refused rather than ignored.
     """
-    measure = spec.get("measure")
+    name = food_name(child)
+    unknown = sorted(set(spec) - set(SPEC_KEYS) - set(DISPLAY_KEYS))
+    if unknown:
+        raise ValueError(f"ingredient {name!r}: unknown key(s) {', '.join(unknown)}; "
+                         f"use {', '.join(SPEC_KEYS)}")
     grams = spec.get("grams")
     quantity = spec.get("quantity")
     recipe = is_recipe(child)
-    name = food_name(child)
     if grams is None and quantity is None:
         raise ValueError(f"ingredient {name!r}: give grams or quantity")
-    if grams is not None and quantity is not None:
-        raise ValueError(f"ingredient {name!r}: give grams or quantity, not both")
 
-    if measure is not None:
-        m = next((m for m in measures(child)
-                  if m["id"] == measure or m["name"].strip().lower() == str(measure).strip().lower()), None)
+    def options() -> str:
+        return ", ".join(f"{x['id']} ({measure_label(x)})" for x in measures(child))
+
+    mid = spec.get("measure_id")
+    m = None
+    if mid not in (None, 0, "0", ""):
+        m = next((x for x in measures(child) if str(x["id"]) == str(mid).strip()), None)
         if m is None:
-            raise ValueError(
-                f"ingredient {name!r} has no measure {measure!r}; options: "
-                + ", ".join(repr(x["name"]) for x in measures(child)))
-    else:
-        default = "g" if grams is not None or not recipe else "full recipe"
+            raise ValueError(f"ingredient {name!r} has no measure_id {mid!r}; its measure_ids: {options()}")
+    label = spec.get("measure")
+    if label is not None:
+        if m is None:
+            raise ValueError(f"ingredient {name!r}: choose the serving size by measure_id, not by "
+                             f"name ({label!r}); its measure_ids: {options()}")
+        names = {(m["name"] or "").strip().lower(), (measure_label(m) or "").strip().lower()}
+        if str(label).strip().lower() not in names:
+            raise ValueError(f"ingredient {name!r}: measure {label!r} is not measure_id {mid} "
+                             f"({measure_label(m)}); give only measure_id")
+    if m is None:
+        default = "g" if (grams is not None and quantity is None) or not recipe else "full recipe"
         m = find_measure(child, default) or find_measure(child, "full recipe")
         if m is None:
             m = next((x for x in measures(child) if x["id"] == child["measures"]["default_measure_id"]), None)
         if m is None and measures(child):
             m = measures(child)[0]
+
+    if grams is not None and quantity is not None:
+        # Both given, as get_food_info shows a row: use quantity, if they agree.
+        gpu = grams_per_unit(child, m) if m else None
+        implied = float(quantity) * gpu if gpu else None
+        if implied is None or abs(implied - float(grams)) > max(0.01, 0.002 * implied):
+            raise ValueError(
+                f"ingredient {name!r}: quantity {quantity} {measure_label(m) or ''} is "
+                f"{'an unknown weight' if implied is None else f'{implied:g} g'}, but grams "
+                f"is {grams}; give only the one you mean")
+        grams = None
 
     if m is not None and is_relative(m):
         # Recipe-relative measures store a count of the unit.

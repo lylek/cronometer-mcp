@@ -1572,12 +1572,12 @@ class CronometerClient:
         diary_group: int = 1,
         grams: float | None = None,
         quantity: float | None = None,
-        measure: int | str | None = None,
+        measure_id: int | None = None,
     ) -> dict:
         """Log a food, recipe or meal to the diary, as the web app does.
 
-        Give ``grams``, or ``quantity`` with an optional ``measure`` (a
-        measure_id or name from get_food_details). Without a measure, grams
+        Give ``grams``, or ``quantity`` with an optional ``measure_id`` (from
+        get_food_details), or both if they agree. Without one, grams
         use the food's "g"; a quantity counts "full recipe" for recipes and
         meals and the food's default serving size otherwise. Amounts are
         stored like recipe ingredients (custom_foods.build_ingredient).
@@ -1585,13 +1585,13 @@ class CronometerClient:
         Returns the new entry's serving_id and a description of what was
         logged.
         """
-        if (grams is None) == (quantity is None):
-            raise ValueError("give grams, or quantity (with an optional measure)")
+        if grams is None and quantity is None:
+            raise ValueError("give grams, or quantity (with an optional measure_id)")
         food = self._get_food_raw(food_source_id)
-        if quantity is not None and measure is None and not cf.is_recipe(food):
+        if quantity is not None and not measure_id and not cf.is_recipe(food):
             default = food["measures"]["default_measure_id"]
-            measure = default if any(m["id"] == default for m in cf.measures(food)) else None
-        spec = {"grams": grams, "quantity": quantity, "measure": measure}
+            measure_id = default if any(m["id"] == default for m in cf.measures(food)) else None
+        spec = {"grams": grams, "quantity": quantity, "measure_id": measure_id}
         ing = cf.build_ingredient({k: v for k, v in spec.items() if v is not None}, food)
         m = next((x for x in cf.measures(food) if x["id"] == ing["measure_id"]), None)
 

@@ -670,35 +670,38 @@ def add_food_entry(
     date: str,
     weight_grams: float | None = None,
     quantity: float | None = None,
-    measure: str | int | None = None,
-    diary_group: str | int | None = None,
     measure_id: int | None = None,
+    diary_group: str | int | None = None,
     food_id: int | None = None,
 ) -> str:
     """Log a food, recipe or meal to the Cronometer diary, at the end of
     its diary group.
 
-    Give EITHER weight_grams OR quantity (with an optional measure):
+    Give weight_grams, or quantity with an optional measure_id:
       - weight_grams=150: 150 g of it (recipes and meals too).
+      - quantity=2, measure_id=<id of "tbsp">: two of that serving size.
+        get_food_details lists each serving size's measure_id and grams.
       - quantity=1 for a recipe or meal: one "full recipe" (the whole meal).
-      - quantity=2, measure="serving": two of that serving size. Measure
-        names and ids are listed by get_food_details.
       - quantity alone for a plain food: that many of its default serving.
+      - weight_grams with a measure_id: that many grams, shown in that unit
+        (20.25 g with "tbsp" shows as 1.5 tbsp).
+    Giving both weight_grams and quantity is allowed only if they agree.
 
     Args:
         food_source_id: The food, recipe or meal (food_source_id from
             search_foods or list_custom_foods).
         date: Date to log the entry as YYYY-MM-DD (e.g. "2026-03-04").
         weight_grams: Amount in grams.
-        quantity: Number of servings of ``measure``.
-        measure: Serving size name (e.g. "oz", "full recipe", "serving")
-            or measure_id.
+        quantity: Number of servings of the measure_id.
+        measure_id: The serving size, by its measure_id from get_food_details.
+            Serving sizes are chosen by id only, never by name (names can
+            repeat). 0 or omitted = grams, or the default serving for a
+            quantity.
         diary_group: Diary group name (case-insensitive) or 0-based index.
                      Names are user-configured and are not always
                      Breakfast/Lunch/Dinner/Snacks — call list_diary_groups to
                      see this account's groups. Defaults to a time-of-day
                      choice among enabled groups if omitted.
-        measure_id: Same as measure (kept for older callers); 0 = none.
         food_id: Ignored; search_foods' food_id is not needed (kept so older
             calls still work).
     """
@@ -707,13 +710,10 @@ def add_food_entry(
         group_int, group_err = _resolve_diary_group(client, diary_group)
         if group_err is not None:
             return json.dumps({"status": "error", "message": group_err})
-        if measure is None and measure_id:
-            measure = measure_id
-        if weight_grams is not None and quantity is not None:
-            if measure is None:
-                quantity = None  # old style: quantity echoed the grams
-            else:
-                weight_grams = None
+        if quantity == 0:
+            quantity = None  # older callers sent 0 for "not given"
+        if not measure_id and weight_grams is not None and quantity == weight_grams:
+            quantity = None  # older callers echoed the grams as quantity
         from datetime import date as date_type
         result = client.add_serving(
             food_source_id=food_source_id,
@@ -721,7 +721,7 @@ def add_food_entry(
             diary_group=group_int,
             grams=weight_grams,
             quantity=quantity,
-            measure=measure,
+            measure_id=measure_id or None,
         )
         return json.dumps({
             "status": "success",
