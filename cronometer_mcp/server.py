@@ -9,6 +9,7 @@ from datetime import date, timedelta
 from pathlib import Path
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from .client import CronometerClient
 from .markdown import generate_food_log_md
@@ -16,7 +17,27 @@ from .markdown import generate_food_log_md
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-mcp = MCPServer(
+class _StrictMCPServer(MCPServer):
+    """Refuse arguments a tool does not take.
+
+    The SDK drops unknown arguments silently, so a misnamed one (say
+    ``measure`` for ``measure_id``) would run the tool as if it were
+    never given. Name them in an error instead.
+    """
+
+    async def call_tool(self, name, arguments, context=None):
+        tool = self._tool_manager.get_tool(name)
+        if tool is not None:
+            allowed = set(tool.parameters.get("properties", {}))
+            unknown = sorted(set(arguments or {}) - allowed)
+            if unknown:
+                raise ToolError(
+                    f"{name} has no argument {', '.join(unknown)}; "
+                    f"its arguments are: {', '.join(sorted(allowed)) or 'none'}")
+        return await super().call_tool(name, arguments, context)
+
+
+mcp = _StrictMCPServer(
     "cronometer",
     instructions=(
         "Cronometer MCP server for nutrition tracking. "
