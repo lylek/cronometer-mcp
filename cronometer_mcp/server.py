@@ -496,9 +496,8 @@ def search_foods(query: str) -> str:
     Returns matching foods with their IDs and source information needed
     to add a serving (food_source_id; food_id is its default serving size).
 
-    For a custom recipe (type "RECIPE") the food_id here counts whole
-    recipes, so don't log it by weight: use get_recipe_food_id for the
-    food_id that add_food_entry takes with weight_grams.
+    To log a result, pass its food_source_id to add_food_entry (food_id is
+    not needed); get_food_details lists its serving sizes.
 
     Args:
         query: Food name or keyword to search for (e.g. "eggs", "chicken breast").
@@ -551,50 +550,27 @@ def get_food_details(food_source_id: int) -> str:
         return json.dumps({"status": "error", "message": f"{type(e).__name__}: {e}"})
 
 
-@_tool
-def get_recipe_food_id(recipe_id: int) -> str:
-    """Get the food_id to log one of your recipes with add_food_entry.
-
-    search_foods' food_id for a recipe counts whole recipes, so logging it by
-    weight goes wrong. Pass the food_id returned here, food_source_id=recipe_id
-    and the weight eaten as weight_grams (see get_food_details for the
-    recipe's "Serving" weight).
-
-    Args:
-        recipe_id: The recipe's food_source_id from search_foods or create_recipe.
-    """
-    try:
-        client = _get_client()
-        return json.dumps({
-            "status": "success",
-            "recipe_id": recipe_id,
-            "food_id": client.recipe_gram_unit(recipe_id),
-        }, indent=2)
-    except Exception as e:
-        return json.dumps({"status": "error", "message": f"{type(e).__name__}: {e}"})
-
-
 @_write_tool
-def delete_recipe(recipe_id: int) -> str:
-    """Delete one of your custom recipes.
+def delete_recipe(recipe_id: int, delete_usages: bool = False) -> str:
+    """Delete one of your custom recipes or meals.
 
-    Refuses anything that is not a recipe owned by this account, so it
-    cannot delete custom foods or meals. Also refuses a recipe that is
-    retired or logged in the diary, since those entries use it.
+    Refuses anything that is not a recipe or meal of yours: use
+    delete_custom_food for custom foods. If it is logged in the diary (a
+    retired recipe still backs its past entries) or used in other recipes or meals,
+    this returns "needs_decision" and deletes nothing. delete_usages=True
+    deletes it anyway, and Cronometer removes those diary servings and
+    ingredient rows as well: confirm with the user first.
 
     Args:
-        recipe_id: The recipe_id returned by create_recipe.
+        recipe_id: The recipe's or meal's id (food_source_id).
+        delete_usages: Also delete everywhere it is used.
     """
     try:
-        client = _get_client()
-        name = client.delete_recipe(recipe_id)
-        return json.dumps({
-            "status": "success",
-            "message": f"Deleted recipe '{name}' ({recipe_id}).",
-            "recipe_id": recipe_id,
-        }, indent=2)
+        result = _get_client().delete_custom_food(recipe_id, delete_usages, ("RECIPE", "MEAL"))
+        return json.dumps({"status": "success", "recipe_id": recipe_id, "deleted": result},
+                          indent=2, ensure_ascii=False)
     except Exception as e:
-        return json.dumps({"status": "error", "message": f"{type(e).__name__}: {e}"})
+        return _error(e)
 
 
 @_write_tool
@@ -1447,6 +1423,16 @@ def get_food_info(food_source_id: int, depth: int = 1, all_nutrients: bool = Fal
         return _error(e)
 
 
+def _edit_result(recipe_id: int, food: dict) -> dict:
+    """edit_recipe's result, with the keys upstream's edit_recipe returned."""
+    out = {"status": "success", "recipe_id": food["food_source_id"],
+           "logged_entries_updated": food["food_source_id"] == recipe_id}
+    if food["food_source_id"] != recipe_id:
+        out["replaced_recipe_id"] = recipe_id
+    out["food"] = food
+    return out
+
+
 @_write_tool
 def create_recipe(
     name: str,
@@ -1486,7 +1472,8 @@ def create_recipe(
         food = _get_client().create_custom_recipe(
             name, ingredients, servings, notes, food_type, cooked_weight_g
         )
-        return json.dumps({"status": "success", "food": food}, indent=2, ensure_ascii=False)
+        return json.dumps({"status": "success", "recipe_id": food["food_source_id"], "food": food},
+                          indent=2, ensure_ascii=False)
     except Exception as e:
         return _error(e)
 
@@ -1507,8 +1494,11 @@ def edit_recipe(
     meals, this returns status "needs_decision" with the usage counts and
     changes nothing. Ask the user, then call again with update_logged_entries:
     True changes the recipe in place (past diary entries change too); False
-    saves the edit as a new recipe with a new id and leaves the old one alone.
-    To copy a recipe on purpose before editing, use copy_custom_food.
+    saves the edit as a new recipe with a new id (recipe_id in the result;
+    use it from now on) and retires the old one, which past entries keep
+    using, as the website does when you answer "No". A meal's old version is
+    left as it is. To copy a recipe on purpose, keeping the original, use
+    copy_custom_food.
 
     Args:
         recipe_id: Recipe or meal id (its food_source_id).
@@ -1542,7 +1532,7 @@ def edit_recipe(
             recipe_id, name, notes, servings, ingredients, update_logged_entries,
             cooked_weight_g,
         )
-        return json.dumps({"status": "success", "food": food}, indent=2, ensure_ascii=False)
+        return json.dumps(_edit_result(recipe_id, food), indent=2, ensure_ascii=False)
     except Exception as e:
         return _error(e)
 
@@ -1606,7 +1596,7 @@ def copy_custom_food(food_source_id: int, name: str | None = None) -> str:
 
 @_write_tool
 def delete_custom_food(food_source_id: int, delete_usages: bool = False) -> str:
-    """Delete one of your custom foods, recipes or meals.
+    """Delete one of your custom foods (recipes and meals: delete_recipe).
 
     If it is logged in the diary or used in recipes/meals, this returns
     "needs_decision" and deletes nothing. delete_usages=True deletes it anyway,
@@ -1618,7 +1608,7 @@ def delete_custom_food(food_source_id: int, delete_usages: bool = False) -> str:
         delete_usages: Also delete everywhere it is used.
     """
     try:
-        result = _get_client().delete_custom_food(food_source_id, delete_usages)
+        result = _get_client().delete_custom_food(food_source_id, delete_usages, ("FOOD",))
         return json.dumps({"status": "success", "deleted": result}, indent=2, ensure_ascii=False)
     except Exception as e:
         return _error(e)

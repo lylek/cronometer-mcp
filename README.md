@@ -12,7 +12,6 @@ An [MCP (Model Context Protocol)](https://modelcontextprotocol.io/) server that 
 - **Daily nutrition** — daily calorie, protein, carb, fat, and fiber totals
 - **Micronutrients** — detailed vitamin/mineral breakdown with period averages
 - **Diary management** — add/remove food entries, copy entire days, mark days complete
-- **Recipes** — create, edit, and delete custom recipes, then log them by weight
 - **Recurring foods** — create, list, and delete repeat items that auto-log on selected days
 - **Custom foods, recipes and meals** — list, inspect (with nested recipes), create, edit, copy and delete
 - **Macro targets** — read/write daily targets, create templates, set weekly schedules
@@ -93,8 +92,8 @@ If you installed from source with `pip install -e .`, you can also use the full 
 
 Set `CRONOMETER_READ_ONLY=1` (also accepts `true` or `yes`) in the server's `env` to expose only the
 read tools. The 19 tools that change your Cronometer account are not registered at all, so the
-client never sees them: adding or removing food entries, creating, editing or deleting recipes,
-macro targets, schedules and templates, fasts, biometrics, copy day, mark day complete, and repeat
+client never sees them: adding or removing food entries, creating, editing, copying or deleting
+custom foods, recipes and meals, macro targets, schedules and templates, fasts, biometrics, copy day, mark day complete, and repeat
 items. `sync_cronometer` stays available; it only writes files on your machine.
 
 This limits what the server offers, not what your credentials can do. Cronometer has no read-only
@@ -184,7 +183,8 @@ the credentials themselves keep full access.
 | `edit_recipe` | Rename, change servings/notes, or replace a recipe's or meal's ingredients |
 | `edit_custom_food` | Change a custom food's name, notes, nutrients or serving sizes |
 | `copy_custom_food` | Copy a food, recipe or meal to a new item with a new id |
-| `delete_custom_food` | Delete a custom food, recipe or meal |
+| `delete_custom_food` | Delete a custom food |
+| `delete_recipe` | Delete a custom recipe or meal |
 
 Editing an item that is already in your diary (or inside another recipe or
 meal) returns `"status": "needs_decision"` and changes nothing. Call again with
@@ -199,13 +199,6 @@ entries?" prompt.
 | `get_repeated_items` | List all recurring food entries |
 | `add_repeat_item` | Add a recurring food entry that auto-logs on selected days |
 | `delete_repeat_item` | Delete a recurring food entry |
-
-### Recipes
-
-| Tool | Description |
-|------|-------------|
-| `get_recipe_food_id` | The `food_id` to log a recipe by weight with `add_food_entry` (search's `food_id` for a recipe counts whole recipes) |
-| `delete_recipe` | Delete one of your custom recipes (refuses custom foods, meals and other accounts' recipes) |
 
 ### Macro Targets & Templates
 

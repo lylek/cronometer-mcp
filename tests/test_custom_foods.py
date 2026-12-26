@@ -262,8 +262,12 @@ def make_client(usage=(0, 0, 0)):
         if method == "getFoodUsage":
             return {"$class": g.FOOD_USAGE, "meals": usage[0], "recipes": usage[1],
                     "diary_servings": usage[2], "retire_only": False}
-        if method in ("editFood", "addFood"):
+        if method == "editFood":
             return params[1][1]
+        if method == "addFood":
+            return {**params[1][1], "id": 99}  # the server assigns the new id
+        if method == "retireFood":
+            return None
         raise AssertionError(method)
 
     c._food_rpc = rpc
@@ -288,12 +292,47 @@ class TestSaveFood:
         c._save_food(recipe(5, 1, 1, 1), True)
         assert calls[-1][0] == "editFood"
 
-    def test_not_updating_past_entries_saves_a_copy(self):
+    @staticmethod
+    def _reads_back(c, **overrides):
+        got = {"id": 99, "foodType": "RECIPE", "owner": 42, "name": "Soup", "retired": False}
+        c._rest_get_json = lambda url: {**got, **overrides}
+
+    def test_not_updating_past_entries_saves_a_copy_and_retires_the_old_recipe(self):
+        # As the web app does on "No" (seen 2026-12-26): addFood, then
+        # retireFood(old, new). Past entries keep the retired recipe.
         c, calls = make_client(usage=(0, 2, 0))
+        self._reads_back(c)
         food = recipe(5, 1, 1, 1)
         saved = c._save_food(food, False)
-        assert calls[-1][0] == "addFood"
-        assert saved["id"] == 0 and food["id"] == 5
+        assert [m for m, _ in calls] == ["getFoodUsage", "addFood", "retireFood"]
+        assert calls[-1][1] == [("I", 5), ("I", 99)]
+        assert saved["id"] == 99 and food["id"] == 5
+
+    @pytest.mark.parametrize("bad", [
+        {"id": 98}, {"foodType": "FOOD"}, {"owner": 7}, {"name": "Other"}, {"retired": True},
+    ])
+    def test_unconfirmed_copy_retires_nothing(self, bad):
+        c, calls = make_client(usage=(0, 0, 1))
+        self._reads_back(c, **bad)
+        with pytest.raises(RuntimeError, match="not retired"):
+            c._save_food(recipe(5, 1, 1, 1), False)
+        assert "retireFood" not in [m for m, _ in calls]
+
+    def test_meal_copy_is_not_retired(self):
+        c, calls = make_client(usage=(0, 0, 1))
+        meal = recipe(5, 1, 1, 1)
+        meal["food_type"] = g.enum(g.FOOD_TYPE, "MEAL")
+        c._save_food(meal, False)
+        assert [m for m, _ in calls] == ["getFoodUsage", "addFood"]
+
+    def test_retire_request_matches_web_app_bytes(self):
+        # retireFood as the web app sent it on 2026-12-26, nonce swapped for a placeholder.
+        sent = g.encode_request(HEADER, "retireFood", [
+            (g.STRING, "NONCE"), ("I", 90720524), ("I", 90720651)])
+        assert sent == (
+            "7|0|7|https://cronometer.com/cronometer/|" + HEADER + "|"
+            "com.cronometer.shared.rpc.CronometerService|retireFood|"
+            "java.lang.String/2004016611|I|NONCE|1|2|3|4|3|5|6|6|7|90720524|90720651|")
 
     def test_new_food_is_added_without_usage_check(self):
         c, calls = make_client()
@@ -312,6 +351,32 @@ class TestServerTools:
         assert out["status"] == "needs_decision"
         assert out["usage"]["diary_servings"] == 2
         assert "update_logged_entries" in out["message"]
+
+    def test_edit_result_names_the_replacement(self):
+        client = MagicMock()
+        client.edit_custom_recipe.return_value = {"food_source_id": 99, "name": "Soup"}
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(server, "_get_client", lambda: client)
+            out = json.loads(server.edit_recipe(5, name="x", update_logged_entries=False))
+        assert (out["recipe_id"], out["replaced_recipe_id"], out["logged_entries_updated"]) == (99, 5, False)
+        client.edit_custom_recipe.return_value = {"food_source_id": 5, "name": "Soup"}
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(server, "_get_client", lambda: client)
+            out = json.loads(server.edit_recipe(5, name="x"))
+        assert (out["recipe_id"], out["logged_entries_updated"]) == (5, True)
+        assert "replaced_recipe_id" not in out
+
+    def test_delete_recipe_and_delete_custom_food_split_by_type(self):
+        c = CronometerClient.__new__(CronometerClient)
+        c.user_id = "42"
+        food = recipe(5, 1, 1, 1)
+        food["owner"] = 42
+        c._get_food_raw = lambda fid: food
+        with pytest.raises(ValueError, match="is a RECIPE, not a FOOD"):
+            c.delete_custom_food(5, food_types=("FOOD",))
+        food["food_type"] = g.enum(g.FOOD_TYPE, "FOOD")
+        with pytest.raises(ValueError, match="is a FOOD, not a RECIPE or MEAL"):
+            c.delete_custom_food(5, food_types=("RECIPE", "MEAL"))
 
     def test_list_custom_foods(self):
         client = MagicMock()
