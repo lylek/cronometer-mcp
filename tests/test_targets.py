@@ -624,3 +624,49 @@ def test_update_profile_add_expenditure_above_baseline(client):
     assert _prefs(client) == [("targets.custom.energy.target", "2500"),
                               ("targets.custom.energy.target.max", "2500"),
                               ("targets.include.exercises", "true")]
+
+
+# The Diary's energy target, as the web app showed it on three days: the
+# target before activity plus the expenditure above BMR + baseline activity.
+@pytest.mark.parametrize("day, weight_day, weight, burned, shown", [
+    (date(2026, 12, 13), date(2026, 12, 13), 65.129, 2671.8, 2921),  # food logged: TEF counts
+    (date(2026, 12, 25), date(2026, 12, 17), 64.949, 1912.5, 2162),
+    (date(2026, 12, 26), date(2026, 12, 17), 64.949, 2449.5, 2699),
+])
+def test_day_energy_target_matches_the_diary(day, weight_day, weight, burned, shown):
+    u = user(weights=[(weight_day, weight)], settings={"weightGoal": "0.5"})
+    assert tg.day_energy_target(u, day, burned)["energy_target_kcal"] == shown
+
+
+def test_day_energy_target_without_activity_or_with_the_switch_off():
+    u = user(weights=[(date(2026, 12, 17), 64.949)], settings={"weightGoal": "0.5"})
+    quiet = tg.day_energy_target(u, date(2026, 12, 26), 1700.0)
+    assert (quiet["energy_target_kcal"], quiet["added_for_activity_kcal"]) == (2060, 0.0)
+    off = user(weights=[(date(2026, 12, 17), 64.949)],
+               settings={"weightGoal": "0.5", "targets.include.exercises": "false"})
+    assert tg.day_energy_target(off, date(2026, 12, 26), 2449.5)["energy_target_kcal"] == 2060
+
+
+def test_macro_grams_match_the_diary():
+    # Moderate Training Day (17/60/23 %) at 2699 kcal showed 114.7 / 404.9 / 69.0 g.
+    pct = {"protein_pct": 17.0, "carbs_pct": 60.0, "fat_pct": 23.0}
+    assert tg.macro_grams(pct, 2699) == {"protein_g": 114.7, "carbs_g": 404.9, "fat_g": 69.0}
+
+
+def test_get_macro_targets_adds_grams_on_a_ratio_day(monkeypatch):
+    c = MagicMock()
+    c.get_daily_macro_targets.return_value = {
+        "macro_units": "percent_of_energy", "protein_pct": 17.0, "fat_pct": 23.0,
+        "carbs_pct": 60.0, "calories": None, "template_name": "Moderate Training Day",
+        "source": "day"}
+    c.get_energy_expenditure.return_value = {"days": [{"burned_kcal": 2449.5}]}
+    c.get_user.return_value = user(weights=[(date(2026, 12, 17), 64.949)],
+                                   settings={"weightGoal": "0.5"})
+    monkeypatch.setattr(server, "_get_client", lambda: c)
+    out = json.loads(server.get_macro_targets("2026-12-26"))
+    assert out["grams"] == {"protein_g": 114.7, "carbs_g": 404.9, "fat_g": 69.0,
+                            "energy_target_kcal": 2699, "before_activity_kcal": 2060,
+                            "added_for_activity_kcal": 638.1}
+    c.get_daily_macro_targets.return_value = {"macro_units": "grams", "protein_g": 100.0,
+                                              "fat_g": 70.0, "carbs_g": 250.0}
+    assert "grams" not in json.loads(server.get_macro_targets("2026-12-26"))

@@ -741,13 +741,16 @@ def get_macro_targets(
     A macro with no target set in Cronometer is null. For a date, "source"
     says where the targets come from: "day" (set for that day in the Daily
     Target Editor), "weekly_schedule", or "none" (no template applies).
-    Templates in ratio mode give protein/fat/carbs as percent of energy,
-    not grams; list_macro_templates shows each template's units.
 
     macro_units says how protein, fat and carbs are given: "grams"
     (protein_g, fat_g, carbs_g) or "percent_of_energy" (protein_pct,
     fat_pct, carbs_pct: shares of the day's energy target, the web app's
     "Ratios"; calories is then null because the energy target applies).
+    For a date in percent_of_energy, "grams" gives them in grams of that
+    day's energy target, computed as the Diary does: the target before
+    activity plus the day's expenditure above BMR and baseline activity.
+    It rises during the day as exercise, tracker activity and food (its
+    thermic effect) are logged.
 
     Args:
         target_date: Date as YYYY-MM-DD to get targets for (defaults to today).
@@ -764,14 +767,19 @@ def get_macro_targets(
                 "schedules": schedules,
             }, indent=2)
 
-        day = _parse_date(target_date)
+        day = _parse_date(target_date) or date.today()
         targets = client.get_daily_macro_targets(day)
-        return json.dumps({
+        out = {
             "status": "success",
             "type": "daily_targets",
             "date": target_date or str(date.today()),
             "targets": targets,
-        }, indent=2)
+        }
+        if targets.get("macro_units") == "percent_of_energy":
+            burned = client.get_energy_expenditure(day, day)["days"][0]["burned_kcal"]
+            energy = _tg.day_energy_target(client.get_user(), day, burned)
+            out["grams"] = {**_tg.macro_grams(targets, energy["energy_target_kcal"]), **energy}
+        return json.dumps(out, indent=2)
     except Exception as e:
         return json.dumps({"status": "error", "message": f"{type(e).__name__}: {e}"})
 

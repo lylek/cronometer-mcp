@@ -423,6 +423,46 @@ def energy_target(user: dict, day: date | None = None) -> int:
     return weight_goal_summary(user, day)["energy_target_kcal"]
 
 
+def day_energy_target(user: dict, day: date, burned_kcal: float) -> dict:
+    """The day's energy target as the Diary shows it.
+
+    The target before exercise (a custom target, else BMR + baseline
+    activity + the weight-goal adjustment), plus whatever the day's
+    expenditure (burned_kcal: BMR, activity, tracker, exercise, thermic
+    effect of food) exceeds BMR + baseline activity, when "add energy
+    burned above baseline" is on. Checked against the Diary on 2026-12-13,
+    25 and 26 (2921, 2162 and 2699 kcal). It rises as the day's exercise,
+    tracker activity and food are logged.
+    """
+    s = diary.settings(user)
+    p = diary.profile(user, day)
+    bmr = diary.bmr(user, day)
+    mult = p["activity_multiplier"]
+    baseline = p["custom_activity_kcal"] if mult < 0 else bmr * mult
+    custom = _pref_float(s, CUSTOM_ENERGY)
+    base = (custom if custom is not None
+            else bmr + baseline + rate_kcal(_pref_float(s, WEIGHT_GOAL_RATE) or 0.0))
+    above = (max(0.0, burned_kcal - (bmr + baseline))
+             if _flag(s, INCLUDE_EXERCISE, "true") else 0.0)
+    return {
+        "energy_target_kcal": _java_round(base + above),
+        "before_activity_kcal": _java_round(base),
+        "added_for_activity_kcal": round(above, 1),
+    }
+
+
+def macro_grams(targets: dict, energy_kcal: float) -> dict:
+    """A ratio template's percentages as grams of the energy target, as the
+    Diary shows them (4 kcal/g protein and carbs, 9 kcal/g fat)."""
+    out = {}
+    for name, kcal_per_g in (("protein", 4), ("carbs", 4), ("fat", 9)):
+        pct = targets.get(f"{name}_pct")
+        # Half up, as the Diary does: 60% of 2699 kcal is 404.85 g -> 404.9.
+        out[f"{name}_g"] = (None if pct is None else
+                            _java_round(pct * energy_kcal / (kcal_per_g * 100) * 10) / 10)
+    return out
+
+
 def keto_summary(user: dict, day: date | None = None) -> dict:
     """The Keto Calculator's settings and the targets they give (for a day
     with no exercise)."""
