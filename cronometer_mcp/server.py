@@ -670,6 +670,11 @@ def get_macro_targets(
     and the template name for a specific date or all days of the week.
     A macro with no target set in Cronometer is null.
 
+    macro_units says how protein, fat and carbs are given: "grams"
+    (protein_g, fat_g, carbs_g) or "percent_of_energy" (protein_pct,
+    fat_pct, carbs_pct: shares of the day's energy target, the web app's
+    "Ratios"; calories is then null because the energy target applies).
+
     Args:
         target_date: Date as YYYY-MM-DD to get targets for (defaults to today).
                      Pass "all" to get the full weekly schedule.
@@ -709,7 +714,9 @@ def set_macro_targets(
     """Update daily macro targets in Cronometer.
 
     Reads current targets first, then updates only the provided values.
-    Omitted values remain unchanged.
+    Omitted values remain unchanged. The result is always a grams template:
+    if the day's targets are percentages (macro_units "percent_of_energy"),
+    give protein, fat and carbs to replace them.
 
     Args:
         protein_grams: Protein target in grams.
@@ -727,6 +734,21 @@ def set_macro_targets(
 
         # Read current targets to preserve unchanged values
         current = client.get_daily_macro_targets(day)
+
+        # In ratio mode the current values are percentages; copying them
+        # into a grams template would turn 17% protein into 17 g.
+        if current.get("macro_units", "grams") != "grams" and None in (
+                protein_grams, fat_grams, carbs_grams):
+            return json.dumps({
+                "status": "error",
+                "message": (
+                    f"The targets for {day} are in {current.get('macro_units')}, "
+                    "not grams, so omitted values can't be kept. Pass "
+                    "protein_grams, fat_grams and carbs_grams (and calories) "
+                    "to replace them with gram targets."
+                ),
+                "current": current,
+            }, indent=2)
 
         new_protein = protein_grams if protein_grams is not None else current["protein_g"]
         new_fat = fat_grams if fat_grams is not None else current["fat_g"]
@@ -856,7 +878,9 @@ def set_weekly_macro_schedule(
 def list_macro_templates() -> str:
     """List all saved macro target templates in Cronometer.
 
-    Returns template names, IDs, and their macro values.
+    Returns template names, IDs, and their macro values. macro_units says
+    whether a template gives grams (protein_g, fat_g, carbs_g) or shares of
+    the day's energy target (protein_pct, fat_pct, carbs_pct).
     Use this to find the template_name for set_weekly_macro_schedule.
     """
     try:

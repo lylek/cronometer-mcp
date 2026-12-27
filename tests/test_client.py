@@ -1278,11 +1278,31 @@ class TestParseMacroTargetTemplate:
         """Issue #5: one unset macro used to zero out all four."""
         result = CronometerClient._parse_macro_target_template(self.NULL_CALORIES)
         assert result == {
+            "macro_units": "grams",
             "protein_g": 150.0,
             "fat_g": 70.0,
             "calories": None,
             "carbs_g": 40.0,
             "template_name": "Fast Day",
+        }
+
+    # A template in ratio mode (the web app's "Ratios"): the int after the
+    # program is 6 and protein/fat/carbs are percent of the energy target,
+    # with no calorie value of its own. Layout as SAMPLE_RESPONSE.
+    RATIO_RESPONSE = (
+        '//OK[0,17.0,3,6,6,0,124947,5,1,0,23.0,3,0,2026,3,7,4,0,60.0,3,0,2,1,'
+        + _DAILY_TEMPLATE_TYPES + '"Training Day"],0,7]'
+    )
+
+    def test_ratio_template_gives_percentages(self):
+        result = CronometerClient._parse_macro_target_template(self.RATIO_RESPONSE)
+        assert result == {
+            "macro_units": "percent_of_energy",
+            "protein_pct": 17.0,
+            "fat_pct": 23.0,
+            "carbs_pct": 60.0,
+            "calories": None,
+            "template_name": "Training Day",
         }
 
     def test_rejects_error_response(self):
@@ -1510,6 +1530,7 @@ class TestParseMacroTargetTemplates:
         assert result[3] == {
             "template_id": 124947,
             "template_name": "Keto Rigorous",
+            "macro_units": "grams",
             "protein_g": 155.0,
             "fat_g": 85.0,
             "calories": 1970.0,
@@ -1521,12 +1542,16 @@ class TestParseMacroTargetTemplates:
         assert result[1] == {
             "template_id": 109109,
             "template_name": "Feast Day",
+            "macro_units": "grams",
             "protein_g": 160.0,
             "fat_g": 120.0,
             "calories": None,
             "carbs_g": 220.0,
         }
-        assert result[0]["fat_g"] is None
+        # Ratio Plan's mode is 5, not grams (0) or percent of energy (6):
+        # its unit is unknown, so its values carry no unit suffix.
+        assert result[0]["macro_units"] == "unknown mode 5"
+        assert result[0]["fat"] is None and "fat_g" not in result[0]
         assert result[0]["calories"] is None
 
     def test_rejects_error_response(self):
