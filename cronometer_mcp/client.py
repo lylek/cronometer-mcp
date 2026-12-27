@@ -708,18 +708,40 @@ class _GwtReader:
         self.next()                         # int flag
         template_id = self.object()
         self.string()                       # program, e.g. "Rigorous"
-        self.next()                         # int
+        mode = self.next()                  # how protein/fat/carbs are given
         name = self.string()
         protein = self.object()
         self.object()                       # Double, unused
         return {
             "template_id": template_id or 0,
             "template_name": name or "",
-            "protein_g": protein,
-            "fat_g": fat,
+            **macro_values(mode, protein, fat, carbs),
             "calories": calories,
-            "carbs_g": carbs,
         }
+
+
+# A MacroTargetTemplate's mode: grams, or percent of the day's energy target
+# (the web app's "Ratios"; its calories are then unset).
+MACRO_UNITS = {0: "grams", 6: "percent_of_energy"}
+_MACRO_SUFFIX = {"grams": "_g", "percent_of_energy": "_pct"}
+
+
+def macro_values(mode, protein, fat, carbs) -> dict:
+    """protein/fat/carbs keyed by their unit: protein_g in grams mode,
+    protein_pct in ratio mode, and macro_units naming the unit."""
+    units = MACRO_UNITS.get(mode, f"unknown mode {mode}")
+    suffix = _MACRO_SUFFIX.get(units, "")
+    return {"macro_units": units, "protein" + suffix: protein,
+            "fat" + suffix: fat, "carbs" + suffix: carbs}
+
+
+MACRO_KEYS = ("macro_units", "protein_g", "fat_g", "carbs_g",
+              "protein_pct", "fat_pct", "carbs_pct", "protein", "fat", "carbs")
+
+
+def macro_fields(template: dict) -> dict:
+    """The macro keys present in a parsed template, in a stable order."""
+    return {k: template[k] for k in MACRO_KEYS if k in template}
 
 
 class CronometerClient:
@@ -2398,10 +2420,8 @@ class CronometerClient:
         if not isinstance(template, dict):
             reader.fail("expected a MacroTargetTemplate")
         return {
-            "protein_g": template["protein_g"],
-            "fat_g": template["fat_g"],
+            **macro_fields(template),
             "calories": template["calories"],
-            "carbs_g": template["carbs_g"],
             "template_name": template["template_name"],
         }
 
@@ -2436,10 +2456,9 @@ class CronometerClient:
             schedules.append({
                 "day_of_week": dow,
                 "day_name": _DOW_NAMES[dow] if 0 <= dow < 7 else f"Day {dow}",
-                "protein_g": template.get("protein_g"),
-                "fat_g": template.get("fat_g"),
+                **(macro_fields(template) if template else
+                   {"protein_g": None, "fat_g": None, "carbs_g": None}),
                 "calories": template.get("calories"),
-                "carbs_g": template.get("carbs_g"),
                 "template_name": template.get("template_name", ""),
                 "template_id": template.get("template_id", 0),
             })

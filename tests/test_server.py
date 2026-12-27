@@ -125,6 +125,32 @@ class TestSetMacroTargets:
         assert kwargs["fat_g"] == 70.0
 
 
+class TestSetMacroTargetsOnRatioDay:
+    RATIO_DAY = {"macro_units": "percent_of_energy", "protein_pct": 17.0,
+                 "fat_pct": 23.0, "carbs_pct": 60.0, "calories": None,
+                 "template_name": "Training Day"}
+
+    def test_partial_update_is_refused(self):
+        # Copying 17 (%) back as protein_g would set a 17 g target.
+        client = MagicMock()
+        client.get_daily_macro_targets.return_value = self.RATIO_DAY
+        with patch.object(server, "_get_client", return_value=client):
+            result = json.loads(server.set_macro_targets(fat_grams=60, calories=2000))
+        assert result["status"] == "error"
+        assert "percent_of_energy" in result["message"]
+        client.update_daily_targets.assert_not_called()
+
+    def test_full_gram_targets_replace_the_ratios(self):
+        client = MagicMock()
+        client.get_daily_macro_targets.return_value = self.RATIO_DAY
+        with patch.object(server, "_get_client", return_value=client):
+            result = json.loads(server.set_macro_targets(
+                protein_grams=110, fat_grams=60, carbs_grams=300, calories=2200))
+        assert result["status"] == "success"
+        kw = client.update_daily_targets.call_args.kwargs
+        assert (kw["protein_g"], kw["fat_g"], kw["carbs_g"], kw["calories"]) == (110, 60, 300, 2200)
+
+
 class TestTransportSelection:
     """main() picks the transport from CRONOMETER_TRANSPORT and friends."""
 
