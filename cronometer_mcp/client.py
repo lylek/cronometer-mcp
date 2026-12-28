@@ -2679,18 +2679,23 @@ class CronometerClient:
             return resp
         raise AssertionError("unreachable")
 
-    def list_custom_foods(self, food_type: str | None = None, query: str | None = None) -> list[dict]:
+    def list_custom_foods(self, food_type: str | tuple[str, ...] | None = None,
+                          query: str | None = None) -> list[dict]:
         """List the account's own foods, recipes and meals (newest first).
 
         Args:
-            food_type: Optional filter: "FOOD", "RECIPE" or "MEAL".
+            food_type: Optional filter: "FOOD", "RECIPE" or "MEAL", or a
+                tuple of them.
             query: Optional case-insensitive substring to match in the name.
         """
+        if isinstance(food_type, str):
+            food_type = (food_type,)
+        wanted = {t.upper() for t in food_type} if food_type else None
         hits = self._food_rpc("findMyFoods", [("I", _USER_ID)])
         out = []
         for h in cf.items(hits):
             ftype = h["food_type"].name if h["food_type"] else None
-            if food_type and ftype != food_type.upper():
+            if wanted and ftype not in wanted:
                 continue
             if query and query.lower() not in (h["name"] or "").lower():
                 continue
@@ -2824,7 +2829,7 @@ class CronometerClient:
             raise RuntimeError(
                 f"Saved the edit as a new recipe named {name!r} but could not confirm "
                 f"its id, so recipe {old_id} was not retired. Find the new one with "
-                f"list_custom_foods, and delete one of the two.")
+                f"list_recipes, and delete one of the two.")
         try:
             self._food_rpc("retireFood", [("I", int(old_id)), ("I", new_id)])
         except Exception as e:
@@ -2925,9 +2930,15 @@ class CronometerClient:
             cf.set_food_measures(food, measures)
         return self._summary_after_save(self._save_food(food, update_logged_entries))
 
-    def copy_food(self, food_id: int, name: str | None = None) -> dict:
-        """Save a copy of a custom food, recipe or meal under a new id."""
-        food = copy_for_new(self._get_food_raw(food_id))
+    def copy_food(self, food_id: int, name: str | None = None,
+                  food_types: tuple[str, ...] | None = None) -> dict:
+        """Save a copy of a food, recipe or meal under a new id (only
+        ``food_types``, if given)."""
+        food = self._get_food_raw(food_id)
+        if food_types and cf.food_type(food) not in food_types:
+            raise ValueError(f"{food_id} is a {cf.food_type(food)}, not a "
+                             f"{' or '.join(food_types)}")
+        food = copy_for_new(food)
         food["owner"] = int(self.user_id)
         cf.set_food_name(food, name or f"{cf.food_name(food)} (copy)")
         return self._summary_after_save(self._save_food(food, None))

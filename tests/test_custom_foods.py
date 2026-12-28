@@ -378,14 +378,44 @@ class TestServerTools:
         with pytest.raises(ValueError, match="is a FOOD, not a RECIPE or MEAL"):
             c.delete_custom_food(5, food_types=("RECIPE", "MEAL"))
 
-    def test_list_custom_foods(self):
+    def test_list_custom_foods_lists_only_foods(self):
+        client = MagicMock()
+        client.list_custom_foods.return_value = [{"food_source_id": 1, "name": "A", "type": "FOOD"}]
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(server, "_get_client", lambda: client)
+            out = json.loads(server.list_custom_foods("a"))
+        assert out["count"] == 1
+        client.list_custom_foods.assert_called_once_with(("FOOD",), "a")
+
+    @pytest.mark.parametrize("arg, types", [
+        (None, ("RECIPE", "MEAL")), ("meal", ("MEAL",)), ("RECIPE", ("RECIPE",))])
+    def test_list_recipes_lists_recipes_and_meals(self, arg, types):
         client = MagicMock()
         client.list_custom_foods.return_value = [{"food_source_id": 1, "name": "A", "type": "MEAL"}]
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(server, "_get_client", lambda: client)
-            out = json.loads(server.list_custom_foods("MEAL"))
-        assert out["count"] == 1
-        client.list_custom_foods.assert_called_once_with("MEAL", None)
+            out = json.loads(server.list_recipes(arg))
+        assert out["recipes"] == client.list_custom_foods.return_value
+        client.list_custom_foods.assert_called_once_with(types, None)
+
+    def test_list_recipes_refuses_food(self):
+        client = MagicMock()
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(server, "_get_client", lambda: client)
+            out = json.loads(server.list_recipes("FOOD"))
+        assert out["status"] == "error" and "RECIPE" in out["message"]
+        client.list_custom_foods.assert_not_called()
+
+    def test_client_list_filters_by_types(self):
+        c = CronometerClient.__new__(CronometerClient)
+        hits = [{"id": i, "name": n, "food_type": g.enum(g.FOOD_TYPE, t), "source": None}
+                for i, n, t in ((1, "Soup", "RECIPE"), (2, "Lunch", "MEAL"), (3, "Bar", "FOOD"))]
+        c._food_rpc = lambda *a: hits
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(cf, "items", lambda h: h)
+            assert [f["food_source_id"] for f in c.list_custom_foods(("RECIPE", "MEAL"))] == [2, 1]
+            assert [f["food_source_id"] for f in c.list_custom_foods("food")] == [3]
+            assert [f["food_source_id"] for f in c.list_custom_foods()] == [3, 2, 1]
 
     def test_client_lists_newest_first(self):
         c = CronometerClient.__new__(CronometerClient)
@@ -395,3 +425,25 @@ class TestServerTools:
         with pytest.MonkeyPatch.context() as mp:
             mp.setattr(cf, "items", lambda h: h)
             assert [f["food_source_id"] for f in c.list_custom_foods()] == [9, 5, 3]
+
+    def test_copy_custom_food_and_copy_recipe_split_by_type(self):
+        c = CronometerClient.__new__(CronometerClient)
+        c.user_id = "42"
+        food = recipe(5, 1, 1, 1)
+        c._get_food_raw = lambda fid: food
+        with pytest.raises(ValueError, match="is a RECIPE, not a FOOD"):
+            c.copy_food(5, food_types=("FOOD",))
+        food["food_type"] = g.enum(g.FOOD_TYPE, "FOOD")
+        with pytest.raises(ValueError, match="is a FOOD, not a RECIPE or MEAL"):
+            c.copy_food(5, food_types=("RECIPE", "MEAL"))
+
+    def test_copy_tools_pass_their_types(self):
+        client = MagicMock()
+        client.copy_food.return_value = {"food_source_id": 77, "name": "Soup (copy)"}
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(server, "_get_client", lambda: client)
+            out = json.loads(server.copy_recipe(5))
+            assert out["recipe_id"] == 77
+            client.copy_food.assert_called_with(5, None, ("RECIPE", "MEAL"))
+            json.loads(server.copy_custom_food(6, "Bar 2"))
+            client.copy_food.assert_called_with(6, "Bar 2", ("FOOD",))

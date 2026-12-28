@@ -598,7 +598,7 @@ def add_food_entry(
 
     Args:
         food_source_id: The food, recipe or meal (food_source_id from
-            search_foods or list_custom_foods).
+            search_foods, list_custom_foods or list_recipes).
         date: Date to log the entry as YYYY-MM-DD (e.g. "2026-03-04").
         weight_grams: Amount in grams.
         quantity: Number of servings of the measure_id.
@@ -1384,16 +1384,37 @@ def _error(e: Exception) -> str:
 
 
 @_tool
-def list_custom_foods(food_type: str | None = None, query: str | None = None) -> str:
-    """List your own custom foods, recipes and meals, newest first.
+def list_custom_foods(query: str | None = None) -> str:
+    """List your own custom foods, newest first (recipes and meals:
+    list_recipes).
 
     Args:
-        food_type: Optional filter: "FOOD", "RECIPE" or "MEAL".
         query: Optional case-insensitive text to match in the name.
     """
     try:
-        foods = _get_client().list_custom_foods(food_type, query)
+        foods = _get_client().list_custom_foods(("FOOD",), query)
         return json.dumps({"status": "success", "count": len(foods), "foods": foods}, indent=2)
+    except Exception as e:
+        return _error(e)
+
+
+@_tool
+def list_recipes(recipe_type: str | None = None, query: str | None = None) -> str:
+    """List your own recipes and meals, newest first.
+
+    Args:
+        recipe_type: Optional filter: "RECIPE" or "MEAL" (default: both).
+        query: Optional case-insensitive text to match in the name.
+    """
+    try:
+        types = ("RECIPE", "MEAL")
+        if recipe_type is not None:
+            if recipe_type.upper() not in types:
+                raise ValueError(f'recipe_type must be "RECIPE" or "MEAL", not {recipe_type!r}')
+            types = (recipe_type.upper(),)
+        recipes = _get_client().list_custom_foods(types, query)
+        return json.dumps({"status": "success", "count": len(recipes), "recipes": recipes},
+                          indent=2)
     except Exception as e:
         return _error(e)
 
@@ -1411,7 +1432,8 @@ def get_food_info(food_source_id: int, depth: int = 1, all_nutrients: bool = Fal
     measure, grams and calories.
 
     Args:
-        food_source_id: Food id (from list_custom_foods or search_foods).
+        food_source_id: Food id (from search_foods, list_custom_foods or
+                        list_recipes).
         depth: Levels of nested recipes to expand inline (0 = just name them).
         all_nutrients: Include every nutrient (unnamed ones keyed by
                        Cronometer nutrient id), not just the common ones.
@@ -1456,7 +1478,7 @@ def create_recipe(
                          and per-serving values follow it.
 
     Each ingredient is an object:
-        {"food_source_id": <id from search_foods or list_custom_foods>,
+        {"food_source_id": <id from search_foods, list_custom_foods or list_recipes>,
          "grams": <weight>}  or
         {"food_source_id": ..., "quantity": <number>, "measure_id": <id>}
     "measure_id" picks the serving size; get_food_details / get_food_info
@@ -1498,7 +1520,7 @@ def edit_recipe(
     use it from now on) and retires the old one, which past entries keep
     using, as the website does when you answer "No". A meal's old version is
     left as it is. To copy a recipe on purpose, keeping the original, use
-    copy_custom_food.
+    copy_recipe.
 
     Args:
         recipe_id: Recipe or meal id (its food_source_id).
@@ -1515,7 +1537,7 @@ def edit_recipe(
                          total_weight_g.
 
     Each ingredient is an object:
-        {"food_source_id": <id from search_foods or list_custom_foods>,
+        {"food_source_id": <id from search_foods, list_custom_foods or list_recipes>,
          "grams": <weight>}  or
         {"food_source_id": ..., "quantity": <number>, "measure_id": <id>}
     "measure_id" picks the serving size; get_food_details / get_food_info
@@ -1581,15 +1603,33 @@ def edit_custom_food(
 
 @_write_tool
 def copy_custom_food(food_source_id: int, name: str | None = None) -> str:
-    """Copy a food, recipe or meal to a new custom item with a new id.
+    """Copy a food (yours or from the database) to a new custom food with a
+    new id. Recipes and meals: copy_recipe.
 
     Args:
-        food_source_id: Item to copy.
+        food_source_id: Food to copy.
         name: Name for the copy (default: original name + " (copy)").
     """
     try:
-        food = _get_client().copy_food(food_source_id, name)
+        food = _get_client().copy_food(food_source_id, name, ("FOOD",))
         return json.dumps({"status": "success", "food": food}, indent=2, ensure_ascii=False)
+    except Exception as e:
+        return _error(e)
+
+
+@_write_tool
+def copy_recipe(recipe_id: int, name: str | None = None) -> str:
+    """Copy a recipe or meal to a new one with a new id, keeping the
+    original (the website's "Edit a Copy"; nothing is retired).
+
+    Args:
+        recipe_id: Recipe or meal to copy (its food_source_id).
+        name: Name for the copy (default: original name + " (copy)").
+    """
+    try:
+        food = _get_client().copy_food(recipe_id, name, ("RECIPE", "MEAL"))
+        return json.dumps({"status": "success", "recipe_id": food.get("food_source_id"),
+                           "food": food}, indent=2, ensure_ascii=False)
     except Exception as e:
         return _error(e)
 

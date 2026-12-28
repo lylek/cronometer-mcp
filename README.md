@@ -91,7 +91,7 @@ If you installed from source with `pip install -e .`, you can also use the full 
 ### Read-only mode
 
 Set `CRONOMETER_READ_ONLY=1` (also accepts `true` or `yes`) in the server's `env` to expose only the
-read tools. The 19 tools that change your Cronometer account are not registered at all, so the
+read tools. The 20 tools that change your Cronometer account are not registered at all, so the
 client never sees them: adding or removing food entries, creating, editing, copying or deleting
 custom foods, recipes and meals, macro targets, schedules and templates, fasts, biometrics, copy day, mark day complete, and repeat
 items. `sync_cronometer` stays available; it only writes files on your machine.
@@ -177,12 +177,14 @@ the credentials themselves keep full access.
 
 | Tool | Description |
 |------|-------------|
-| `list_custom_foods` | List your custom foods, recipes and meals (filter by type or name) |
+| `list_custom_foods` | List your custom foods (filter by name) |
+| `list_recipes` | List your recipes and meals (filter by type or name) |
 | `get_food_info` | Show nutrients, serving sizes and ingredients, expanding nested recipes |
 | `create_recipe` | Create a recipe or meal from ingredients; Cronometer computes nutrients |
 | `edit_recipe` | Rename, change servings/notes, or replace a recipe's or meal's ingredients |
 | `edit_custom_food` | Change a custom food's name, notes, nutrients or serving sizes |
-| `copy_custom_food` | Copy a food, recipe or meal to a new item with a new id |
+| `copy_custom_food` | Copy a food to a new custom food with a new id |
+| `copy_recipe` | Copy a recipe or meal to a new one with a new id |
 | `delete_custom_food` | Delete a custom food |
 | `delete_recipe` | Delete a custom recipe or meal |
 
