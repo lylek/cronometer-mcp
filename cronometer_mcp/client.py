@@ -2797,10 +2797,11 @@ class CronometerClient:
                 raise FoodInUseError(food["id"], usage)
             if not used or update_logged_entries:
                 return self._food_rpc("editFood", [("I", _USER_ID), (gwt_foods.FOOD, food)])
-            # The web app's "No": save the edit as a new food. For a recipe it
-            # then retires the old one, pointing at its replacement (seen
-            # 2026-12-26); past entries keep the old recipe.
-            replaces = food["id"] if cf.food_type(food) == "RECIPE" else None
+            # The web app's "No": save the edit as a new food, then retire the
+            # old one, pointing at its replacement; past entries keep the old
+            # one. Seen for a recipe (2026-12-26), a meal and a custom food
+            # (2026-12-27).
+            replaces = (food["id"], cf.food_type(food))
             food = copy_for_new(food)
         else:
             replaces = None
@@ -2808,33 +2809,36 @@ class CronometerClient:
             ("I", _USER_ID), (gwt_foods.FOOD, food), (gwt_foods.INGREDIENT_SUBSTITUTIONS, None),
         ])
         if replaces:
-            self._retire_replaced(replaces, saved.get("id"), cf.food_name(food))
+            self._retire_replaced(*replaces, saved.get("id"), cf.food_name(food))
         return saved
 
-    def _retire_replaced(self, old_id: int, new_id, name: str) -> None:
-        """Retire a recipe whose edit was saved as new_id, as the web app does.
+    def _retire_replaced(self, old_id: int, ftype: str, new_id, name: str) -> None:
+        """Retire a food, recipe or meal whose edit was saved as new_id, as the
+        web app does.
 
-        Only after new_id reads back as that new recipe: a wrong id would
+        Only after new_id reads back as that new item: a wrong id would
         retire some other food.
         """
+        kind = {"RECIPE": "recipe", "MEAL": "meal"}.get(ftype, "food")
+        lister = "list_custom_foods" if kind == "food" else "list_recipes"
         try:
             got = self._rest_get_json(FOOD_URL.format(food_source_id=new_id)) if new_id else None
         except Exception as e:  # noqa: BLE001 - unconfirmed, so nothing is retired
-            logger.warning("Could not read new recipe %s: %s", new_id, e)
+            logger.warning("Could not read new %s %s: %s", kind, new_id, e)
             got = None
         if not (isinstance(got, dict) and isinstance(new_id, int) and new_id != old_id
-                and got.get("id") == new_id and got.get("foodType") == "RECIPE"
+                and got.get("id") == new_id and got.get("foodType") == ftype
                 and str(got.get("owner")) == str(self.user_id)
                 and got.get("name") == name and got.get("retired") is False):
             raise RuntimeError(
-                f"Saved the edit as a new recipe named {name!r} but could not confirm "
-                f"its id, so recipe {old_id} was not retired. Find the new one with "
-                f"list_recipes, and delete one of the two.")
+                f"Saved the edit as a new {kind} named {name!r} but could not confirm "
+                f"its id, so {kind} {old_id} was not retired. Find the new one with "
+                f"{lister}, and delete one of the two.")
         try:
             self._food_rpc("retireFood", [("I", int(old_id)), ("I", new_id)])
         except Exception as e:
             raise RuntimeError(
-                f"Saved the edit as new recipe {new_id}, but retiring recipe {old_id} "
+                f"Saved the edit as new {kind} {new_id}, but retiring {kind} {old_id} "
                 f"failed ({e}); it may or may not be retired. Check it with "
                 f"get_food_info before retrying.") from e
 

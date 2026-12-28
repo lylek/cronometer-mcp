@@ -318,12 +318,34 @@ class TestSaveFood:
             c._save_food(recipe(5, 1, 1, 1), False)
         assert "retireFood" not in [m for m, _ in calls]
 
-    def test_meal_copy_is_not_retired(self):
-        c, calls = make_client(usage=(0, 0, 1))
+    @pytest.mark.parametrize("ftype", ["MEAL", "FOOD"])
+    def test_meals_and_custom_foods_are_retired_too(self, ftype):
+        # The web app retires them on "No" as well (seen 2026-12-27).
+        c, calls = make_client(usage=(1, 0, 0))
+        self._reads_back(c, foodType=ftype)
+        item = recipe(5, 1, 1, 1)
+        item["food_type"] = g.enum(g.FOOD_TYPE, ftype)
+        c._save_food(item, False)
+        assert [m for m, _ in calls] == ["getFoodUsage", "addFood", "retireFood"]
+        assert calls[-1][1] == [("I", 5), ("I", 99)]
+
+    def test_retire_needs_the_same_type_back(self):
+        c, calls = make_client(usage=(1, 0, 0))
+        self._reads_back(c, foodType="RECIPE")
         meal = recipe(5, 1, 1, 1)
         meal["food_type"] = g.enum(g.FOOD_TYPE, "MEAL")
-        c._save_food(meal, False)
-        assert [m for m, _ in calls] == ["getFoodUsage", "addFood"]
+        with pytest.raises(RuntimeError, match="meal 5 was not retired.*list_recipes"):
+            c._save_food(meal, False)
+        assert "retireFood" not in [m for m, _ in calls]
+
+    def test_copy_retires_nothing(self):
+        # "Edit a Copy" keeps the original, even when it is logged.
+        c, calls = make_client(usage=(3, 0, 0))
+        c._get_food_raw = lambda fid: recipe(5, 1, 1, 1)
+        c._summary_after_save = lambda saved: {"food_source_id": saved["id"]}
+        c.user_id = "42"
+        c.copy_food(5)
+        assert [m for m, _ in calls] == ["addFood"]
 
     def test_retire_request_matches_web_app_bytes(self):
         # retireFood as the web app sent it on 2026-12-26, nonce swapped for a placeholder.
@@ -377,6 +399,18 @@ class TestServerTools:
         food["food_type"] = g.enum(g.FOOD_TYPE, "FOOD")
         with pytest.raises(ValueError, match="is a FOOD, not a RECIPE or MEAL"):
             c.delete_custom_food(5, food_types=("RECIPE", "MEAL"))
+
+    def test_edit_custom_food_reports_the_new_id(self):
+        client = MagicMock()
+        client.edit_custom_food.return_value = {"food_source_id": 99, "name": "Bar"}
+        with pytest.MonkeyPatch.context() as mp:
+            mp.setattr(server, "_get_client", lambda: client)
+            out = json.loads(server.edit_custom_food(5, name="Bar", update_logged_entries=False))
+            assert (out["food_source_id"], out["replaced_food_source_id"],
+                    out["logged_entries_updated"]) == (99, 5, False)
+            client.edit_custom_food.return_value = {"food_source_id": 5, "name": "Bar"}
+            out = json.loads(server.edit_custom_food(5, name="Bar"))
+        assert out["logged_entries_updated"] and "replaced_food_source_id" not in out
 
     def test_list_custom_foods_lists_only_foods(self):
         client = MagicMock()

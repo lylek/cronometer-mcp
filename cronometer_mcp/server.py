@@ -556,7 +556,7 @@ def delete_recipe(recipe_id: int, delete_usages: bool = False) -> str:
 
     Refuses anything that is not a recipe or meal of yours: use
     delete_custom_food for custom foods. If it is logged in the diary (a
-    retired recipe still backs its past entries) or used in other recipes or meals,
+    retired one still backs its past entries) or used in other recipes or meals,
     this returns "needs_decision" and deletes nothing. delete_usages=True
     deletes it anyway, and Cronometer removes those diary servings and
     ingredient rows as well: confirm with the user first.
@@ -1518,9 +1518,8 @@ def edit_recipe(
     True changes the recipe in place (past diary entries change too); False
     saves the edit as a new recipe with a new id (recipe_id in the result;
     use it from now on) and retires the old one, which past entries keep
-    using, as the website does when you answer "No". A meal's old version is
-    left as it is. To copy a recipe on purpose, keeping the original, use
-    copy_recipe.
+    using, as the website does when you answer "No". To copy a recipe on
+    purpose, keeping the original, use copy_recipe.
 
     Args:
         recipe_id: Recipe or meal id (its food_source_id).
@@ -1572,7 +1571,9 @@ def edit_custom_food(
     """Edit one of your custom (non-recipe) foods. Omitted fields are unchanged.
 
     The same "needs_decision" / update_logged_entries rule as edit_recipe
-    applies when the food is in use.
+    applies when the food is in use: False saves the edit as a new food
+    (food_source_id in the result; use it from now on) and retires the old
+    one, which past entries keep using.
 
     Args:
         food_source_id: Custom food id.
@@ -1596,7 +1597,13 @@ def edit_custom_food(
         food = _get_client().edit_custom_food(
             food_source_id, name, notes, nutrients, per_grams, measures, update_logged_entries
         )
-        return json.dumps({"status": "success", "food": food}, indent=2, ensure_ascii=False)
+        new_id = food["food_source_id"]
+        out = {"status": "success", "food_source_id": new_id,
+               "logged_entries_updated": new_id == food_source_id}
+        if new_id != food_source_id:
+            out["replaced_food_source_id"] = food_source_id
+        out["food"] = food
+        return json.dumps(out, indent=2, ensure_ascii=False)
     except Exception as e:
         return _error(e)
 

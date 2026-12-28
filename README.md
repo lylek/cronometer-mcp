@@ -191,8 +191,9 @@ the credentials themselves keep full access.
 Editing an item that is already in your diary (or inside another recipe or
 meal) returns `"status": "needs_decision"` and changes nothing. Call again with
 `update_logged_entries=true` to change it in place, past entries included, or
-`false` to save the edit as a new copy, matching Cronometer's "Update old
-entries?" prompt.
+`false` to save the edit as a new item with a new id and retire the old one,
+which past entries keep using, matching Cronometer's "Update old entries?"
+prompt.
 
 ### Recurring Foods (Repeat Items)
 
