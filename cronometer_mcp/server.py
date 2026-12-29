@@ -1521,6 +1521,10 @@ def edit_recipe(
     using, as the website does when you answer "No". To copy a recipe on
     purpose, keeping the original, use copy_recipe.
 
+    A retired recipe can't be edited: edit its replacement. If the recipe
+    was changed elsewhere (say, on the website) after this call read it,
+    nothing is saved; call again to edit the current version.
+
     Args:
         recipe_id: Recipe or meal id (its food_source_id).
         name: New name.

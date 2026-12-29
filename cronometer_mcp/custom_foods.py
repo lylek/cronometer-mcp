@@ -29,6 +29,7 @@ recipe in a real account):
 from __future__ import annotations
 
 import copy
+import math
 
 from . import gwt_foods as g
 
@@ -91,6 +92,65 @@ def food_name(food: dict) -> str:
         if t["language"] and t["language"].get("code") == "en":
             return t["name"]
     return trans[0]["name"] if trans else ""
+
+
+def is_retired(food: dict) -> bool:
+    """Retired: an edit was saved as a new food, and past entries keep this
+    one (REST's "retired" flag, which the codec calls unknown_13)."""
+    return bool(food.get("unknown_13"))
+
+
+def check_positive(value, what: str) -> float:
+    """A positive, finite number (not a bool or a string)."""
+    if (isinstance(value, bool) or not isinstance(value, (int, float))
+            or not math.isfinite(value) or value <= 0):
+        raise ValueError(f"{what} must be a positive number, not {value!r}")
+    return float(value)
+
+
+def check_id(value, what: str) -> int:
+    """A food id: a positive whole number (not a bool or a string)."""
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        raise ValueError(f"{what} must be a positive whole number, not {value!r}")
+    return value
+
+
+def check_name(name) -> str:
+    """A food name with the surrounding spaces taken off; never empty."""
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"name must be non-empty text, not {name!r}")
+    return name.strip()
+
+
+def check_ingredient_specs(specs) -> None:
+    """Refuse a malformed ingredient list before any request is made.
+
+    build_ingredient checks the rest once the ingredient foods are read.
+    """
+    if not isinstance(specs, list) or not specs:
+        raise ValueError("a recipe needs at least one ingredient")
+    for n, spec in enumerate(specs, 1):
+        if not isinstance(spec, dict):
+            raise ValueError(f"ingredient {n} must be an object with food_source_id "
+                             f"and grams or quantity, not {spec!r}")
+        if "food_source_id" not in spec:
+            raise ValueError(f"ingredient {n} has no food_source_id")
+        check_id(spec["food_source_id"], f"ingredient {n}'s food_source_id")
+        for key in ("grams", "quantity"):
+            if spec.get(key) is not None:
+                check_positive(spec[key], f"ingredient {n}'s {key}")
+
+
+def saved_content(food: dict) -> tuple:
+    """What a save must keep, to tell a new copy from some other food:
+    ingredients in order, and the measures we set (the server adds "g" and
+    derived measures itself, so those are left out)."""
+    ings = tuple((i["food_id"], round(float(i["amount"]), 6), i["measure_id"])
+                 for i in items(food.get("ingredients")))
+    ms = sorted((m["name"], round(float(m["quantity"]), 6), round(float(m["weight"]), 6))
+                for m in measures(food)
+                if m["name"] != "g" and m.get("$class") != g.DERIVED_MEASURE)
+    return ings, tuple(ms)
 
 
 def set_food_name(food: dict, name: str) -> None:

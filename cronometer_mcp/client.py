@@ -2735,6 +2735,9 @@ class CronometerClient:
             raise
         if not j:
             raise ValueError(f"No food with id {food_id}")
+        if j.get("id") != int(food_id):
+            raise ValueError(f"Asked for food {food_id}, but Cronometer answered "
+                             f"with food {j.get('id')!r}")
         return rest_foods.food_from_rest(j)
 
     def _load_children(self, foods: list[dict], depth: int) -> dict[int, dict]:
@@ -2766,6 +2769,7 @@ class CronometerClient:
         return cf.summarize_food(food, children, depth, all_nutrients)
 
     def _build_ingredients(self, specs: list[dict], existing: list[dict]) -> list[dict]:
+        cf.check_ingredient_specs(specs)
         by_row = {ing["id"]: ing for ing in existing}
         foods = self.get_foods_raw([s["food_source_id"] for s in specs])
         out = []
@@ -2781,7 +2785,12 @@ class CronometerClient:
     def food_usage(self, food_id: int) -> dict:
         """Where a food is used: diary servings, recipes and meals."""
         usage = self._food_rpc("getFoodUsage", [("I", _USER_ID), ("I", int(food_id))])
-        return {k: usage[k] for k in ("diary_servings", "recipes", "meals", "retire_only")}
+        keys = ("diary_servings", "recipes", "meals", "retire_only")
+        if not (isinstance(usage, dict) and all(k in usage for k in keys)):
+            # Unreadable: it may be in use, so nothing is saved or deleted.
+            raise RuntimeError(f"Could not read where food {food_id} is used, "
+                               "so nothing was changed")
+        return {k: usage[k] for k in keys}
 
     def _save_food(self, food: dict, update_logged_entries: bool | None) -> dict:
         """Save a Food the way the web app does and return the saved object.
@@ -2791,10 +2800,16 @@ class CronometerClient:
         does: True edits it in place, False saves a copy under a new id.
         """
         if food["id"]:
+            if cf.is_retired(food):
+                kind, lister = _kind(cf.food_type(food))
+                raise ValueError(
+                    f"{kind} {food['id']} is retired: an edit was saved as a new {kind}, "
+                    f"and past entries keep this one. Edit the new one (see {lister}).")
             usage = self.food_usage(food["id"])
             used = usage["diary_servings"] or usage["recipes"] or usage["meals"]
             if used and update_logged_entries is None:
                 raise FoodInUseError(food["id"], usage)
+            self._check_unchanged(food)
             if not used or update_logged_entries:
                 return self._food_rpc("editFood", [("I", _USER_ID), (gwt_foods.FOOD, food)])
             # The web app's "No": save the edit as a new food, then retire the
@@ -2808,28 +2823,61 @@ class CronometerClient:
         saved = self._food_rpc("addFood", [
             ("I", _USER_ID), (gwt_foods.FOOD, food), (gwt_foods.INGREDIENT_SUBSTITUTIONS, None),
         ])
+        new_id = saved.get("id") if isinstance(saved, dict) else None
         if replaces:
-            self._retire_replaced(*replaces, saved.get("id"), cf.food_name(food))
+            self._retire_replaced(*replaces, new_id, food)
+        elif not new_id:
+            raise RuntimeError(
+                f"Saved {cf.food_name(food)!r}, but Cronometer's reply had no id; "
+                f"find it with {_kind(cf.food_type(food))[1]}.")
         return saved
 
-    def _retire_replaced(self, old_id: int, ftype: str, new_id, name: str) -> None:
+    def _check_unchanged(self, food: dict) -> None:
+        """Read the food again just before saving it, and refuse if it changed
+        since it was read (an edit on the website, say), so this save doesn't
+        undo that one."""
+        kind = _kind(cf.food_type(food))[0]
+        try:
+            now = self._get_food_raw(food["id"])
+        except ValueError as e:
+            now, why = None, str(e)
+        else:
+            why = None
+        if now is not None and (now.get("version") != food.get("version")
+                                or cf.food_type(now) != cf.food_type(food)
+                                or cf.is_retired(now)):
+            why = "it was saved again in the meantime"
+        if why:
+            raise RuntimeError(
+                f"{kind} {food['id']} changed since it was read ({why}), so nothing was "
+                "saved. Read it again and redo the edit.")
+
+    def _retire_replaced(self, old_id: int, ftype: str, new_id, food: dict) -> None:
         """Retire a food, recipe or meal whose edit was saved as new_id, as the
         web app does.
 
-        Only after new_id reads back as that new item: a wrong id would
-        retire some other food.
+        Only after new_id reads back as the ``food`` just saved (same type,
+        owner, name, ingredients and serving sizes, not retired): a wrong id
+        would retire some other food.
         """
-        kind = {"RECIPE": "recipe", "MEAL": "meal"}.get(ftype, "food")
-        lister = "list_custom_foods" if kind == "food" else "list_recipes"
+        kind, lister = _kind(ftype)
+        name = cf.food_name(food)
+        got = None
+        if isinstance(new_id, int) and new_id != old_id:
+            try:
+                got = self._get_food_raw(new_id)
+            except Exception as e:  # noqa: BLE001 - unconfirmed, so nothing is retired
+                logger.warning("Could not read new %s %s: %s", kind, new_id, e)
         try:
-            got = self._rest_get_json(FOOD_URL.format(food_source_id=new_id)) if new_id else None
-        except Exception as e:  # noqa: BLE001 - unconfirmed, so nothing is retired
-            logger.warning("Could not read new %s %s: %s", kind, new_id, e)
-            got = None
-        if not (isinstance(got, dict) and isinstance(new_id, int) and new_id != old_id
-                and got.get("id") == new_id and got.get("foodType") == ftype
+            same = got is not None and (
+                got["id"] == new_id and cf.food_type(got) == ftype
                 and str(got.get("owner")) == str(self.user_id)
-                and got.get("name") == name and got.get("retired") is False):
+                and cf.food_name(got) == name and not cf.is_retired(got)
+                and cf.saved_content(got) == cf.saved_content(food))
+        except Exception as e:  # noqa: BLE001 - unreadable, so unconfirmed
+            logger.warning("Could not compare new %s %s: %s", kind, new_id, e)
+            same = False
+        if not same:
             raise RuntimeError(
                 f"Saved the edit as a new {kind} named {name!r} but could not confirm "
                 f"its id, so {kind} {old_id} was not retired. Find the new one with "
@@ -2856,10 +2904,11 @@ class CronometerClient:
         cooked_weight_g: float | None = None,
     ) -> dict:
         """Create a custom recipe or meal. See custom_foods.build_ingredient for specs."""
-        if food_type.upper() not in cf.RECIPE_TYPES:
+        if not isinstance(food_type, str) or food_type.upper() not in cf.RECIPE_TYPES:
             raise ValueError("food_type must be RECIPE or MEAL")
-        if not ingredients:
-            raise ValueError("a recipe needs at least one ingredient")
+        name = cf.check_name(name)
+        cf.check_positive(servings, "servings")
+        cf.check_ingredient_specs(ingredients)
         self.authenticate()
         food = cf.new_recipe(name, int(self.user_id), food_type.upper(), servings, notes)
         if cooked_weight_g:
@@ -2883,6 +2932,16 @@ class CronometerClient:
         ``cooked_weight_g`` sets the Cooked Recipe Weight; 0 clears it.
         Raises FoodInUseError if the recipe is used and update_logged_entries is None.
         """
+        cf.check_id(food_id, "recipe_id")
+        _check_flag(update_logged_entries)
+        _check_changes(name=name, notes=notes, servings=servings, ingredients=ingredients,
+                       cooked_weight_g=cooked_weight_g)
+        if name is not None:
+            name = cf.check_name(name)
+        if servings is not None:
+            cf.check_positive(servings, "servings")
+        if ingredients is not None:
+            cf.check_ingredient_specs(ingredients)
         food = self._get_food_raw(food_id)
         if not cf.is_recipe(food):
             raise ValueError(f"{food_id} is a {cf.food_type(food)}, not a recipe or meal")
@@ -2895,8 +2954,6 @@ class CronometerClient:
         if cooked_weight_g is not None:
             cf.set_cooked_weight(food, cooked_weight_g or None)
         if ingredients is not None:
-            if not ingredients:
-                raise ValueError("a recipe needs at least one ingredient")
             food["ingredients"]["items"] = self._build_ingredients(
                 ingredients, cf.items(food["ingredients"])
             )
@@ -2919,6 +2976,13 @@ class CronometerClient:
                 Unlisted nutrients are left as they are.
             measures: Replacement serving sizes, [{name, grams, quantity=1}].
         """
+        cf.check_id(food_id, "food_source_id")
+        _check_flag(update_logged_entries)
+        _check_changes(name=name, notes=notes, nutrients=nutrients or None,
+                       measures=measures)
+        if name is not None:
+            name = cf.check_name(name)
+        cf.check_positive(per_grams, "per_grams")
         food = self._get_food_raw(food_id)
         if cf.is_recipe(food):
             raise ValueError(f"{food_id} is a {cf.food_type(food)}; use edit_recipe")
@@ -2938,6 +3002,9 @@ class CronometerClient:
                   food_types: tuple[str, ...] | None = None) -> dict:
         """Save a copy of a food, recipe or meal under a new id (only
         ``food_types``, if given)."""
+        cf.check_id(food_id, "food_source_id")
+        if name is not None:
+            name = cf.check_name(name)
         food = self._get_food_raw(food_id)
         if food_types and cf.food_type(food) not in food_types:
             raise ValueError(f"{food_id} is a {cf.food_type(food)}, not a "
@@ -2954,6 +3021,9 @@ class CronometerClient:
         Refuses if it is used anywhere unless delete_usages is True, in which
         case Cronometer deletes those diary servings and ingredient rows too.
         """
+        cf.check_id(food_id, "food_source_id")
+        if not isinstance(delete_usages, bool):
+            raise ValueError(f"delete_usages must be true or false, not {delete_usages!r}")
         food = self._get_food_raw(food_id)
         if food.get("owner") != int(self.user_id):
             raise ValueError(f"{food_id} is not one of your custom foods")
@@ -2982,6 +3052,25 @@ class CronometerClient:
                 for m in cf.items(res)
             }
         return self._metrics
+
+
+def _kind(ftype: str) -> tuple[str, str]:
+    """What to call a food type in messages, and the tool that lists it."""
+    kind = {"RECIPE": "recipe", "MEAL": "meal"}.get(ftype, "food")
+    return kind, "list_custom_foods" if kind == "food" else "list_recipes"
+
+
+def _check_flag(update_logged_entries) -> None:
+    if update_logged_entries is not None and not isinstance(update_logged_entries, bool):
+        raise ValueError("update_logged_entries must be true, false or left out, "
+                         f"not {update_logged_entries!r}")
+
+
+def _check_changes(**changes) -> None:
+    """Refuse an edit that changes nothing: saving it anyway could still
+    copy and retire a logged food."""
+    if all(v is None for v in changes.values()):
+        raise ValueError("nothing to change: give at least one field to edit")
 
 
 def copy_for_new(food: dict) -> dict:

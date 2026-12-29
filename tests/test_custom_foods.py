@@ -1,6 +1,8 @@
 """Tests for the food object codec and custom food/recipe/meal support."""
 
+import copy
 import json
+import math
 from unittest.mock import MagicMock
 
 import pytest
@@ -252,9 +254,16 @@ class TestModel:
         assert cf.find_measure(food, "Serving")["weight"] == 3.0
 
 
-def make_client(usage=(0, 0, 0)):
+def make_client(usage=(0, 0, 0), *stored):
+    """A client whose Cronometer is a dict of foods (c.foods): reads come
+    from it, and addFood saves into it under id 99. ``stored`` foods are
+    there from the start, owned by user 42."""
     c = CronometerClient.__new__(CronometerClient)
     c.user_id = "42"
+    c.foods = {}
+    for f in stored:
+        c.foods[f["id"]] = copy.deepcopy({**f, "owner": 42})
+    c.reads = []
     calls = []
 
     def rpc(method, params):
@@ -265,78 +274,201 @@ def make_client(usage=(0, 0, 0)):
         if method == "editFood":
             return params[1][1]
         if method == "addFood":
-            return {**params[1][1], "id": 99}  # the server assigns the new id
+            saved = {**params[1][1], "id": 99}  # the server assigns the new id
+            c.foods[99] = copy.deepcopy(saved)
+            return saved
         if method == "retireFood":
             return None
         raise AssertionError(method)
 
+    def read(fid):
+        c.reads.append(fid)
+        if fid not in c.foods:
+            raise ValueError(f"No food with id {fid}")
+        return copy.deepcopy(c.foods[fid])
+
     c._food_rpc = rpc
+    c._get_food_raw = read
     return c, calls
+
+
+def soup(fid=5, ftype="RECIPE"):
+    """A stored recipe with two ingredients, owned by user 42."""
+    food = recipe(fid, 300, 2, 400, [
+        {"$class": g.INGREDIENT, "id": "c4uJS", "unknown_4": 0,
+         "amount": 100.0, "food_id": 1234, "measure_id": 3776},
+        {"$class": g.INGREDIENT, "id": "c4uJT", "unknown_4": 0,
+         "amount": 200.0, "food_id": 464877, "measure_id": 1073268},
+    ])
+    food.update(owner=42, version="aJ1Ya_Q", food_type=g.enum(g.FOOD_TYPE, ftype))
+    return food
+
+
+def misread(c, **changes):
+    """Make the new copy (id 99) read back changed in some way."""
+    real = c._get_food_raw
+
+    def read(fid):
+        food = real(fid)
+        if fid == 99:
+            for k, v in changes.items():
+                v(food) if callable(v) else food.__setitem__(k, v)
+        return food
+
+    c._get_food_raw = read
 
 
 class TestSaveFood:
     def test_unused_food_is_edited_in_place(self):
-        c, calls = make_client()
-        c._save_food(recipe(5, 1, 1, 1), None)
+        c, calls = make_client((0, 0, 0), soup())
+        c._save_food(soup(), None)
         assert [m for m, _ in calls] == ["getFoodUsage", "editFood"]
 
     def test_used_food_needs_a_decision(self):
-        c, calls = make_client(usage=(0, 0, 3))
+        c, calls = make_client((0, 0, 3), soup())
         with pytest.raises(FoodInUseError) as exc:
-            c._save_food(recipe(5, 1, 1, 1), None)
+            c._save_food(soup(), None)
         assert exc.value.usage["diary_servings"] == 3
         assert [m for m, _ in calls] == ["getFoodUsage"]
 
     def test_update_logged_entries_edits_in_place(self):
-        c, calls = make_client(usage=(1, 0, 0))
-        c._save_food(recipe(5, 1, 1, 1), True)
+        c, calls = make_client((1, 0, 0), soup())
+        c._save_food(soup(), True)
         assert calls[-1][0] == "editFood"
-
-    @staticmethod
-    def _reads_back(c, **overrides):
-        got = {"id": 99, "foodType": "RECIPE", "owner": 42, "name": "Soup", "retired": False}
-        c._rest_get_json = lambda url: {**got, **overrides}
 
     def test_not_updating_past_entries_saves_a_copy_and_retires_the_old_recipe(self):
         # As the web app does on "No" (seen 2026-12-26): addFood, then
         # retireFood(old, new). Past entries keep the retired recipe.
-        c, calls = make_client(usage=(0, 2, 0))
-        self._reads_back(c)
-        food = recipe(5, 1, 1, 1)
+        c, calls = make_client((0, 2, 0), soup())
+        food = soup()
         saved = c._save_food(food, False)
         assert [m for m, _ in calls] == ["getFoodUsage", "addFood", "retireFood"]
         assert calls[-1][1] == [("I", 5), ("I", 99)]
         assert saved["id"] == 99 and food["id"] == 5
 
     @pytest.mark.parametrize("bad", [
-        {"id": 98}, {"foodType": "FOOD"}, {"owner": 7}, {"name": "Other"}, {"retired": True},
+        {"id": 98},
+        {"food_type": g.enum(g.FOOD_TYPE, "FOOD")},
+        {"owner": 7},
+        {"name": lambda f: cf.set_food_name(f, "Other")},
+        {"unknown_13": True},  # retired
+        # Same name and owner, but not what was just saved: some other recipe.
+        {"servings": lambda f: cf.set_servings(f, 3)},
+        {"serving name": lambda f: cf.serving_measure(f).__setitem__("name", "bowl")},
+        {"one ingredient": lambda f: f["ingredients"]["items"].pop()},
+        {"other amount": lambda f: f["ingredients"]["items"][1].__setitem__("amount", 50.0)},
+        {"other order": lambda f: f["ingredients"]["items"].reverse()},
+        {"no ingredients": lambda f: f.__setitem__("ingredients", None)},
     ])
     def test_unconfirmed_copy_retires_nothing(self, bad):
-        c, calls = make_client(usage=(0, 0, 1))
-        self._reads_back(c, **bad)
-        with pytest.raises(RuntimeError, match="not retired"):
-            c._save_food(recipe(5, 1, 1, 1), False)
+        # An id that doesn't read back as the copy just saved must never
+        # reach retireFood.
+        c, calls = make_client((0, 0, 1), soup())
+        misread(c, **bad)
+        with pytest.raises(RuntimeError, match="Soup.*not retired"):
+            c._save_food(soup(), False)
         assert "retireFood" not in [m for m, _ in calls]
+
+    def test_unreadable_copy_retires_nothing(self):
+        c, calls = make_client((0, 0, 1), soup())
+        real = c._get_food_raw
+        c._get_food_raw = lambda fid: real(fid) if fid != 99 else 1 / 0
+        with pytest.raises(RuntimeError, match="not retired"):
+            c._save_food(soup(), False)
+        assert "retireFood" not in [m for m, _ in calls]
+
+    @pytest.mark.parametrize("reply", [None, {}, {"id": 0}, "x"])
+    def test_reply_without_an_id_retires_nothing(self, reply):
+        c, calls = make_client((0, 0, 1), soup())
+        rpc = c._food_rpc
+        c._food_rpc = lambda m, p: reply if m == "addFood" else rpc(m, p)
+        with pytest.raises(RuntimeError, match="not retired"):
+            c._save_food(soup(), False)
+        assert "retireFood" not in [m for m, _ in calls]
+
+    def test_copy_with_the_old_id_retires_nothing(self):
+        c, calls = make_client((0, 0, 1), soup())
+        rpc = c._food_rpc
+        c._food_rpc = lambda m, p: {**p[1][1], "id": 5} if m == "addFood" else rpc(m, p)
+        with pytest.raises(RuntimeError, match="not retired"):
+            c._save_food(soup(), False)
+        assert "retireFood" not in [m for m, _ in calls]
+
+    def test_failed_retire_says_the_old_state_is_unknown(self):
+        c, _ = make_client((0, 0, 1), soup())
+        rpc = c._food_rpc
+
+        def failing(m, p):
+            if m == "retireFood":
+                raise RuntimeError("GWT-RPC call failed")
+            return rpc(m, p)
+
+        c._food_rpc = failing
+        with pytest.raises(RuntimeError, match="new recipe 99.*recipe 5") as e:
+            c._save_food(soup(), False)
+        assert "may or may not" in str(e.value) and "get_food_info" in str(e.value)
+
+    def test_new_food_without_an_id_in_the_reply_is_an_error(self):
+        c, _ = make_client()
+        c._food_rpc = lambda m, p: {"$class": "x"}
+        with pytest.raises(RuntimeError, match="no id.*list_recipes"):
+            c._save_food(recipe(0, 1, 1, 1), None)
 
     @pytest.mark.parametrize("ftype", ["MEAL", "FOOD"])
     def test_meals_and_custom_foods_are_retired_too(self, ftype):
         # The web app retires them on "No" as well (seen 2026-12-27).
-        c, calls = make_client(usage=(1, 0, 0))
-        self._reads_back(c, foodType=ftype)
-        item = recipe(5, 1, 1, 1)
-        item["food_type"] = g.enum(g.FOOD_TYPE, ftype)
-        c._save_food(item, False)
+        c, calls = make_client((1, 0, 0), soup(ftype=ftype))
+        c._save_food(soup(ftype=ftype), False)
         assert [m for m, _ in calls] == ["getFoodUsage", "addFood", "retireFood"]
         assert calls[-1][1] == [("I", 5), ("I", 99)]
 
     def test_retire_needs_the_same_type_back(self):
-        c, calls = make_client(usage=(1, 0, 0))
-        self._reads_back(c, foodType="RECIPE")
-        meal = recipe(5, 1, 1, 1)
-        meal["food_type"] = g.enum(g.FOOD_TYPE, "MEAL")
+        c, calls = make_client((1, 0, 0), soup(ftype="MEAL"))
+        misread(c, food_type=g.enum(g.FOOD_TYPE, "RECIPE"))
         with pytest.raises(RuntimeError, match="meal 5 was not retired.*list_recipes"):
-            c._save_food(meal, False)
+            c._save_food(soup(ftype="MEAL"), False)
         assert "retireFood" not in [m for m, _ in calls]
+
+    def test_server_added_measures_still_confirm(self):
+        # The server fills in "g" and may add derived measures to the copy.
+        c, calls = make_client((1, 0, 0), soup())
+
+        def server_side(f):
+            cf.find_measure(f, "g")["weight"] = 300.0
+            f["measures"]["measures"]["items"].append(
+                {**cf.recipe_measure("oz", 1.0), "$class": g.DERIVED_MEASURE})
+
+        misread(c, extra=server_side)
+        c._save_food(soup(), False)
+        assert calls[-1][0] == "retireFood"
+
+    def test_retired_food_is_refused_before_any_request(self):
+        c, calls = make_client((1, 0, 0), soup())
+        with pytest.raises(ValueError, match="recipe 5 is retired.*list_recipes"):
+            c._save_food({**soup(), "unknown_13": True}, True)
+        assert calls == []
+
+    @pytest.mark.parametrize("flag", [None, True, False])
+    @pytest.mark.parametrize("now", [
+        {"version": "aJ1Ya_R"},                       # saved again since it was read
+        {"food_type": g.enum(g.FOOD_TYPE, "FOOD")},
+        {"unknown_13": True},                         # retired since
+        None,                                         # deleted since
+    ])
+    def test_changed_since_read_saves_nothing(self, flag, now):
+        c, calls = make_client((1, 0, 0) if flag is not None else (0, 0, 0), soup())
+        if now is None:
+            del c.foods[5]
+        else:
+            c.foods[5].update(now)
+        with pytest.raises(RuntimeError, match="recipe 5 changed since it was read"):
+            c._save_food(soup(), flag)
+        assert [m for m, _ in calls] == ["getFoodUsage"]
+
+    def test_reread_comes_after_the_usage_check(self):
+        c, _ = make_client((0, 0, 0), soup())
+        c._save_food(soup(), None)
+        assert c.reads == [5]
 
     def test_copy_retires_nothing(self):
         # "Edit a Copy" keeps the original, even when it is logged.
@@ -360,6 +492,114 @@ class TestSaveFood:
         c, calls = make_client()
         c._save_food(recipe(0, 1, 1, 1), None)
         assert [m for m, _ in calls] == ["addFood"]
+
+
+def no_requests():
+    """A client that fails the test on any Cronometer request."""
+    c = CronometerClient.__new__(CronometerClient)
+    c.user_id = "42"
+
+    def fail(*a, **k):
+        raise AssertionError("a request was made")
+
+    c._food_rpc = c._get_food_raw = c.get_foods_raw = c.authenticate = fail
+    return c
+
+
+EGG = {"food_source_id": 1234, "grams": 1}
+
+
+class TestArguments:
+    """Bad arguments are refused before any request, as upstream's recipe
+    tools did."""
+
+    @pytest.mark.parametrize("kw", [
+        {"name": ""}, {"name": "   "}, {"name": 5},
+        {"servings": 0}, {"servings": -1}, {"servings": True}, {"servings": "2"},
+        {"servings": math.nan}, {"servings": math.inf},
+        {"ingredients": []}, {"ingredients": "1234"}, {"ingredients": ["1234"]},
+        {"ingredients": [{"grams": 1}]},
+        {"ingredients": [{"food_source_id": "1234", "grams": 1}]},
+        {"ingredients": [{"food_source_id": True, "grams": 1}]},
+        {"ingredients": [{"food_source_id": 0, "grams": 1}]},
+        {"ingredients": [{"food_source_id": 1234, "grams": 0}]},
+        {"ingredients": [{"food_source_id": 1234, "grams": -1}]},
+        {"ingredients": [{"food_source_id": 1234, "grams": math.nan}]},
+        {"ingredients": [{"food_source_id": 1234, "grams": True}]},
+        {"ingredients": [{"food_source_id": 1234, "quantity": 0, "measure_id": 5}]},
+        {"food_type": "SNACK"}, {"food_type": None},
+    ])
+    def test_create_recipe(self, kw):
+        args = {"name": "x", "ingredients": [EGG], "servings": 2, **kw}
+        with pytest.raises(ValueError):
+            no_requests().create_custom_recipe(**args)
+
+    @pytest.mark.parametrize("kw", [
+        {},  # nothing to change
+        {"name": ""}, {"name": 5}, {"servings": 0}, {"servings": True},
+        {"ingredients": []}, {"ingredients": [{"food_source_id": 1234, "grams": -1}]},
+        {"name": "x", "update_logged_entries": 1},
+        {"name": "x", "update_logged_entries": "false"},
+    ])
+    def test_edit_recipe(self, kw):
+        with pytest.raises(ValueError):
+            no_requests().edit_custom_recipe(5, **kw)
+
+    @pytest.mark.parametrize("kw", [
+        {}, {"nutrients": {}}, {"name": " "},
+        {"name": "x", "per_grams": 0}, {"name": "x", "update_logged_entries": 0},
+    ])
+    def test_edit_custom_food(self, kw):
+        with pytest.raises(ValueError):
+            no_requests().edit_custom_food(5, **kw)
+
+    @pytest.mark.parametrize("fid", [0, -1, True, "5", 5.0, None])
+    def test_ids(self, fid):
+        c = no_requests()
+        for call in (lambda: c.edit_custom_recipe(fid, name="x"),
+                     lambda: c.edit_custom_food(fid, name="x"),
+                     lambda: c.copy_food(fid),
+                     lambda: c.delete_custom_food(fid)):
+            with pytest.raises(ValueError):
+                call()
+
+    def test_copy_name_and_delete_flag(self):
+        c = no_requests()
+        with pytest.raises(ValueError):
+            c.copy_food(5, name="  ")
+        with pytest.raises(ValueError):
+            c.delete_custom_food(5, delete_usages="yes")
+
+    def test_name_is_trimmed(self):
+        c, calls = make_client((0, 0, 0), soup())
+        c._summary_after_save = lambda saved: saved
+        saved = c.edit_custom_recipe(5, name="  Chili v2 ")
+        assert cf.food_name(saved) == "Chili v2"
+        assert calls[-1][0] == "editFood"
+
+    def test_an_edit_keeps_what_it_does_not_change(self):
+        stored = soup()
+        stored["notes"] = "stir well"
+        c, _ = make_client((0, 0, 0), stored)
+        c._summary_after_save = lambda saved: saved
+        saved = c.edit_custom_recipe(5, servings=4)
+        assert saved["notes"] == "stir well"
+        assert cf.items(saved["ingredients"]) == cf.items(stored["ingredients"])
+        assert cf.serving_measure(saved)["weight"] == 4
+
+    def test_reply_for_another_food_is_refused(self):
+        c = CronometerClient.__new__(CronometerClient)
+        c._rest = lambda *a, **k: MagicMock(json=lambda: {"id": 98, "foodType": "RECIPE"})
+        with pytest.raises(ValueError, match="Asked for food 99.*food 98"):
+            c._get_food_raw(99)
+
+    def test_unreadable_usage_reply_saves_nothing(self):
+        c, calls = make_client((0, 0, 0), soup())
+        rpc = c._food_rpc
+        c._food_rpc = lambda m, p: [] if m == "getFoodUsage" else rpc(m, p)
+        with pytest.raises(RuntimeError, match="Could not read where food 5 is used"):
+            c._save_food(soup(), None)
+        assert [m for m, _ in calls] == []
 
 
 class TestServerTools:
